@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.2.4 - 2026-11-24
+
+### Fixed
+- Prevent sibling `tool_result` hooks (such as `caveman-native.js`) from re-masking `retrieve` tool results back into `[CommandResult] ccr://...` stubs across both Caveman (`ccr_*`) and Headroom (hex) handles, regardless of extension load order, by buffering recovered content per `toolCallId` (capped at 64 entries) and restoring modified text across `tool_result` and `message_end`.
+
 ## 0.2.3 - 2026-11-16
 
 ### Fixed

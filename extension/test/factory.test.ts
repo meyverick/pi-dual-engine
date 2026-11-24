@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HEADROOM_BASE_PORT, portForKey } from "../src/locks.ts";
 import { boot, cleanupDirs } from "./boot.ts";
@@ -154,5 +154,234 @@ describe("extension surface", () => {
     expect(status).toContain("headroom (");
     expect(status).toContain("caveman (");
     expect(status.toLowerCase()).not.toContain("total");
+  });
+});
+
+describe("retrieve re-masking protection", () => {
+  type ToolExecute = (
+    toolCallId: string,
+    params: { handle: string },
+    signal: unknown,
+    onUpdate: unknown,
+    ctx: unknown,
+  ) => Promise<{ content: { type: string; text: string }[]; isError?: boolean }>;
+
+  function getRetrieveExecute(pi: Awaited<ReturnType<typeof boot>>["pi"]): ToolExecute {
+    const retrieve = pi.tools.find((entry) => entry.name === "retrieve");
+    expect(retrieve).toBeDefined();
+    return retrieve?.definition.execute as ToolExecute;
+  }
+
+  test("restores Caveman payload in message_end when a sibling tool_result hook runs after the coordinator", async () => {
+    const { pi } = await boot({ models, caveman: healthyCaveman, headroom: healthyHeadroom });
+    const execute = getRetrieveExecute(pi);
+    const original = "original caveman payload ".repeat(100);
+    pi.ctx.executeTool = async () => ({
+      result: { content: [{ type: "text", text: original }] },
+      isError: false,
+    });
+
+    await execute("call-cav-1", { handle: "ccr_abc123" }, undefined, undefined, pi.ctx);
+
+    const masked = [{ type: "text", text: "[CommandResult] full: ccr://ccr_obj_new" }];
+    // Coordinator runs first on tool_result while content is still unmasked, returning undefined
+    // and keeping the entry buffered for message_end.
+    const toolResultOutcomes = await pi.emit("tool_result", {
+      type: "tool_result",
+      toolCallId: "call-cav-1",
+      toolName: "retrieve",
+      content: [{ type: "text", text: original }],
+      isError: false,
+    });
+    expect(toolResultOutcomes).toEqual([undefined]);
+
+    // A sibling extension loaded after the coordinator then re-masks content before message_end.
+    const messageEndOutcomes = await pi.emit("message_end", {
+      type: "message_end",
+      message: {
+        role: "toolResult",
+        toolCallId: "call-cav-1",
+        toolName: "retrieve",
+        content: masked,
+        isError: false,
+      },
+    });
+    expect(messageEndOutcomes).toEqual([
+      {
+        message: {
+          role: "toolResult",
+          toolCallId: "call-cav-1",
+          toolName: "retrieve",
+          content: [{ type: "text", text: original }],
+          isError: false,
+        },
+      },
+    ]);
+  });
+
+  test("restores Headroom payload in message_end when a sibling tool_result hook runs after the coordinator", async () => {
+    const { pi } = await boot({ models, caveman: healthyCaveman, headroom: healthyHeadroom });
+    const execute = getRetrieveExecute(pi);
+    const original = "original headroom payload ".repeat(100);
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ original_content: original }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })) as unknown as typeof fetch;
+
+    try {
+      await execute("call-hdr-1", { handle: "0aa4e9800c25" }, undefined, undefined, pi.ctx);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    const masked = [{ type: "text", text: "[CommandResult] full: ccr://ccr_obj_hdr" }];
+    const messageEndOutcomes = await pi.emit("message_end", {
+      type: "message_end",
+      message: {
+        role: "toolResult",
+        toolCallId: "call-hdr-1",
+        toolName: "retrieve",
+        content: masked,
+        isError: false,
+      },
+    });
+    expect(messageEndOutcomes).toEqual([
+      {
+        message: {
+          role: "toolResult",
+          toolCallId: "call-hdr-1",
+          toolName: "retrieve",
+          content: [{ type: "text", text: original }],
+          isError: false,
+        },
+      },
+    ]);
+  });
+
+  test("restores payload in tool_result when a sibling tool_result hook runs before the coordinator", async () => {
+    const { pi } = await boot({ models, caveman: healthyCaveman, headroom: healthyHeadroom });
+    const execute = getRetrieveExecute(pi);
+    const original = "early sibling test payload";
+    pi.ctx.executeTool = async () => ({
+      result: { content: [{ type: "text", text: original }] },
+      isError: false,
+    });
+
+    await execute("call-early", { handle: "ccr_early" }, undefined, undefined, pi.ctx);
+
+    const toolResultOutcomes = await pi.emit("tool_result", {
+      type: "tool_result",
+      toolCallId: "call-early",
+      toolName: "retrieve",
+      content: [{ type: "text", text: "[CommandResult] full: ccr://ccr_obj_early" }],
+      isError: false,
+    });
+    expect(toolResultOutcomes).toEqual([{ content: [{ type: "text", text: original }] }]);
+
+    // Once restored in tool_result, message_end sees matching text and returns undefined.
+    const messageEndOutcomes = await pi.emit("message_end", {
+      type: "message_end",
+      message: {
+        role: "toolResult",
+        toolCallId: "call-early",
+        toolName: "retrieve",
+        content: [{ type: "text", text: original }],
+        isError: false,
+      },
+    });
+    expect(messageEndOutcomes).toEqual([undefined]);
+  });
+
+  test("is a strict no-op on unmodified retrieve results and unrelated tools", async () => {
+    const { pi } = await boot({ models, caveman: healthyCaveman, headroom: healthyHeadroom });
+    const execute = getRetrieveExecute(pi);
+    const original = "untouched retrieve result";
+    pi.ctx.executeTool = async () => ({
+      result: { content: [{ type: "text", text: original }] },
+      isError: false,
+    });
+
+    await execute("call-noop", { handle: "ccr_noop" }, undefined, undefined, pi.ctx);
+
+    expect(
+      await pi.emit("tool_result", {
+        type: "tool_result",
+        toolCallId: "call-noop",
+        toolName: "retrieve",
+        content: [{ type: "text", text: original }],
+        isError: false,
+      }),
+    ).toEqual([undefined]);
+
+    expect(
+      await pi.emit("tool_result", {
+        type: "tool_result",
+        toolCallId: "call-other",
+        toolName: "bash",
+        content: [{ type: "text", text: "[CommandResult] full: ccr://ccr_obj_bash" }],
+        isError: false,
+      }),
+    ).toEqual([undefined]);
+
+    expect(
+      await pi.emit("message_end", {
+        type: "message_end",
+        message: {
+          role: "toolResult",
+          toolCallId: "call-other",
+          toolName: "bash",
+          content: [{ type: "text", text: "[CommandResult] full: ccr://ccr_obj_bash" }],
+          isError: false,
+        },
+      }),
+    ).toEqual([undefined]);
+  });
+
+  test("releases buffer entry after message_end and clears remaining entries on session_shutdown", async () => {
+    const { pi } = await boot({ models, caveman: healthyCaveman, headroom: healthyHeadroom });
+    const execute = getRetrieveExecute(pi);
+    pi.ctx.executeTool = async () => ({
+      result: { content: [{ type: "text", text: "secret-1" }] },
+      isError: false,
+    });
+
+    await execute("call-once", { handle: "ccr_once" }, undefined, undefined, pi.ctx);
+    await pi.emit("message_end", {
+      type: "message_end",
+      message: {
+        role: "toolResult",
+        toolCallId: "call-once",
+        toolName: "retrieve",
+        content: [{ type: "text", text: "secret-1" }],
+        isError: false,
+      },
+    });
+
+    // Entry was consumed on first message_end, so a second message_end cannot restore.
+    const afterConsume = await pi.emit("message_end", {
+      type: "message_end",
+      message: {
+        role: "toolResult",
+        toolCallId: "call-once",
+        toolName: "retrieve",
+        content: [{ type: "text", text: "masked" }],
+        isError: false,
+      },
+    });
+    expect(afterConsume).toEqual([undefined]);
+
+    // Unfinalized entry is cleared on session_shutdown.
+    await execute("call-shutdown", { handle: "ccr_shutdown" }, undefined, undefined, pi.ctx);
+    await pi.emit("session_shutdown", {});
+    const afterShutdown = await pi.emit("tool_result", {
+      type: "tool_result",
+      toolCallId: "call-shutdown",
+      toolName: "retrieve",
+      content: [{ type: "text", text: "masked" }],
+      isError: false,
+    });
+    expect(afterShutdown).toEqual([undefined]);
   });
 });

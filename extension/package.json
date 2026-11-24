@@ -1,6 +1,6 @@
 {
   "name": "pi-dual-engine",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "One-owner-per-byte coordination between the Caveman harness engine and the Headroom wire engine (dual-engine).",
   "type": "module",
   "pi": {

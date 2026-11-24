@@ -43,7 +43,13 @@ describe("groupChatModels", () => {
     const groups = await groupChatModels(
       ctxWith([
         regModel({
-          thinkingLevelMap: { minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh" },
+          thinkingLevelMap: {
+            minimal: "minimal",
+            low: "low",
+            medium: "medium",
+            high: "high",
+            xhigh: "xhigh",
+          },
           compat: { strict: true },
           inputLimits: { maxImages: 4 },
         }),
@@ -72,14 +78,24 @@ describe("groupChatModels", () => {
     const groups = await groupChatModels(
       ctxWith([
         regModel({
-          thinkingLevelMap: { minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh" },
+          thinkingLevelMap: {
+            minimal: "minimal",
+            low: "low",
+            medium: "medium",
+            high: "high",
+            xhigh: "xhigh",
+          },
         }),
       ]),
     );
     const group = groups.find((candidate) => candidate.provider === "aaa");
     if (!group) throw new Error("missing group");
     const config = planProviderConfig(plan, group, "http://127.0.0.1:8801");
-    const models = config.models as { id: string; baseUrl: string; thinkingLevelMap?: Record<string, string | null> }[];
+    const models = config.models as {
+      id: string;
+      baseUrl: string;
+      thinkingLevelMap?: Record<string, string | null>;
+    }[];
     const found = models.find((model) => model.id === "spark");
     expect(found?.baseUrl).toBe("http://127.0.0.1:8801");
     expect(found?.thinkingLevelMap?.["xhigh"]).toBe("xhigh");

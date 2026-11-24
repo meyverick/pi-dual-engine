@@ -60,7 +60,13 @@ describe("provider registration", () => {
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           contextWindow: 1000,
           maxTokens: 100,
-          thinkingLevelMap: { minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh" },
+          thinkingLevelMap: {
+            minimal: "minimal",
+            low: "low",
+            medium: "medium",
+            high: "high",
+            xhigh: "xhigh",
+          },
         },
       ],
     };
@@ -114,7 +120,12 @@ describe("provider registration", () => {
       ],
     };
     const config = planProviderConfig(plan, mapped, "http://127.0.0.1:8801");
-    const models = config.models as { id: string; baseUrl: string; compat?: unknown; inputLimits?: unknown }[];
+    const models = config.models as {
+      id: string;
+      baseUrl: string;
+      compat?: unknown;
+      inputLimits?: unknown;
+    }[];
     const found = models.find((model) => model.id === "chat");
     expect(found?.baseUrl).toBe("http://127.0.0.1:8801");
     expect(found?.compat).toEqual({ strict: true });

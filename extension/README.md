@@ -69,11 +69,13 @@ The Headroom path deliberately does not depend on an MCP tool name. That name di
 
 Options on the Headroom path, chosen for the smallest number of round trips: one request per live port, stopping at the first HTTP answer, because a `404` is store-wide and another instance cannot change it; only a transport failure falls through to the next live port; a 2 s bound per attempt; the store's own `detail` is returned verbatim on a miss.
 
-### Recovered content is not exempt from the harness rewrite
+### Recovered content is not exempt from the wire-proxy rewrite
 
-Caveman's proxy rewrites large tool results on their way into the transcript, and it exempts only its own retrieval tool names (`caveman_retrieve`, `mcp__caveman__caveman_retrieve`, `caveman_caveman_retrieve`). The coordinator's tool is named `retrieve`, so a large JSON recovery is re-encoded as TOON exactly like any other large JSON tool result.
+At the harness layer (`tool_result` / `PostToolUse`), Caveman's `caveman-native.js` extension exempts only its own `caveman_retrieve` tool name, so it would otherwise re-mask `retrieve` outputs back into `[CommandResult] full: ccr://...` stubs. The coordinator prevents this by capturing `retrieve` payloads per `toolCallId` and restoring them across both `tool_result` and `message_end` regardless of extension load order.
 
-The guarantee is therefore semantic, not byte-for-byte: TOON is a lossless JSON round trip, so every field and value survives, and the rewrite is size-gated — a 640-byte source recovery arrives untouched, while a 120-row JSON original comes back re-encoded. No configuration in either engine can exempt a tool name today, so this is recorded rather than worked around.
+At the wire-proxy layer, Caveman's proxy still rewrites large JSON tool results on their way upstream, exempting only its own retrieval tool names (`caveman_retrieve`, `mcp__caveman__caveman_retrieve`, `caveman_caveman_retrieve`). Because the coordinator's tool is named `retrieve`, a large JSON recovery sent through a Caveman-routed provider is re-encoded as TOON like any other large JSON tool result.
+
+For Caveman-routed providers, the wire guarantee is therefore semantic rather than byte-for-byte: TOON is a lossless JSON round trip, so every field and value survives, and the rewrite is size-gated — a 640-byte source recovery arrives untouched, while a 120-row JSON original comes back re-encoded. No configuration in either engine can exempt a tool name at the proxy layer today, so this is recorded rather than worked around.
 
 ## Assignment report
 
@@ -101,4 +103,4 @@ The two blocks are never summed. Caveman measures harness work on the transcript
 ## Verified behaviour
 
 - `bun test` covers handle dispatch, engine derivation, identity probes, lifecycle adoption and ownership, retrieval dispatch, the degradation matrix, and the no-writes guarantee for user configuration.
-- `bun extension/scripts/smoke.ts` starts pi with the built extension, sends one prompt through a stub provider, and asserts the request declares exactly one retrieval tool.
+- `bun extension/scripts/smoke.ts` starts pi with the built extension and a re-masking sibling stub loaded after it, runs a two-turn exchange through a stub provider, and asserts that turn 1 declares exactly one retrieval tool (`retrieve`) and turn 2 receives the unmasked recovered payload.

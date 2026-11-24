@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
-import { createRetrieveTool, executeEngineTool, type EngineOutcome } from "../src/retrieve.ts";
+import {
+  createRecoveryBuffer,
+  createRetrieveTool,
+  type EngineOutcome,
+  executeEngineTool,
+  MAX_RECOVERY_ENTRIES,
+  restoreContent,
+  type ToolContent,
+} from "../src/retrieve.ts";
 
 type Call = { engine: "caveman" | "headroom"; handle: string };
 
@@ -133,5 +141,105 @@ describe("engine dispatch through ctx.executeTool", () => {
     const outcome = await executeEngineTool(ctx, "headroom", "0aa4e9800c25");
     expect(calls).toEqual(["headroom_retrieve"]);
     expect(outcome.isError).toBe(false);
+  });
+});
+
+describe("recovery buffer and content restoration", () => {
+  test("restoreContent returns undefined when text blocks match, even if image blocks changed", () => {
+    const recorded: ToolContent = [
+      { type: "text", text: "original payload" },
+      { type: "image", data: "raw", mimeType: "image/png" },
+    ];
+    const current: ToolContent = [
+      { type: "text", text: "original payload" },
+      { type: "image", data: "resized", mimeType: "image/jpeg" },
+    ];
+    expect(restoreContent(recorded, current)).toBeUndefined();
+  });
+
+  test("restoreContent restores exact recorded text while preserving non-text blocks on current", () => {
+    const recorded: ToolContent = [{ type: "text", text: "full recovered text" }];
+    const current: ToolContent = [
+      { type: "text", text: "[CommandResult] full: ccr://ccr_obj_new" },
+      { type: "image", data: "resized", mimeType: "image/png" },
+    ];
+    expect(restoreContent(recorded, current)).toEqual([
+      { type: "text", text: "full recovered text" },
+      { type: "image", data: "resized", mimeType: "image/png" },
+    ]);
+  });
+
+  test("restoreContent returns recorded blocks when current has only text", () => {
+    const recorded: ToolContent = [
+      { type: "text", text: "part 1" },
+      { type: "text", text: "part 2" },
+    ];
+    const current: ToolContent = [{ type: "text", text: "[CommandResult] masked" }];
+    expect(restoreContent(recorded, current)).toEqual(recorded);
+  });
+
+  test("buffer evicts oldest entries FIFO past capacity and supports peek/take/clear", () => {
+    const buffer = createRecoveryBuffer(3);
+    buffer.record("id-1", [{ type: "text", text: "one" }]);
+    buffer.record("id-2", [{ type: "text", text: "two" }]);
+    buffer.record("id-3", [{ type: "text", text: "three" }]);
+    buffer.record("id-4", [{ type: "text", text: "four" }]);
+
+    expect(buffer.peek("id-1")).toBeUndefined();
+    expect(buffer.peek("id-2")).toEqual([{ type: "text", text: "two" }]);
+    expect(buffer.take("id-2")).toEqual([{ type: "text", text: "two" }]);
+    expect(buffer.peek("id-2")).toBeUndefined();
+
+    buffer.clear();
+    expect(buffer.peek("id-3")).toBeUndefined();
+    expect(buffer.peek("id-4")).toBeUndefined();
+  });
+
+  test("default buffer capacity is MAX_RECOVERY_ENTRIES (64)", () => {
+    expect(MAX_RECOVERY_ENTRIES).toBe(64);
+    const buffer = createRecoveryBuffer();
+    for (let index = 0; index < 65; index += 1) {
+      buffer.record(`call-${index}`, [{ type: "text", text: `payload-${index}` }]);
+    }
+    expect(buffer.peek("call-0")).toBeUndefined();
+    expect(buffer.peek("call-1")).toEqual([{ type: "text", text: "payload-1" }]);
+    expect(buffer.peek("call-64")).toEqual([{ type: "text", text: "payload-64" }]);
+  });
+
+  test("createRetrieveTool records Caveman, Headroom, and error outcomes by toolCallId", async () => {
+    const recoveries = createRecoveryBuffer();
+    const definition = createRetrieveTool({
+      recoveries,
+      resolve: async (engine) =>
+        engine === "caveman"
+          ? { content: [{ type: "text", text: "caveman-bytes" }], isError: false }
+          : { content: [{ type: "text", text: "headroom-error" }], isError: true },
+    });
+
+    await definition.execute?.(
+      "call-cav",
+      { handle: "ccr_abc123" },
+      undefined as never,
+      undefined as never,
+      {} as ExtensionToolContext,
+    );
+    await definition.execute?.(
+      "call-hdr",
+      { handle: "0aa4e9800c25" },
+      undefined as never,
+      undefined as never,
+      {} as ExtensionToolContext,
+    );
+    await definition.execute?.(
+      "call-bad",
+      { handle: "unknown-shape" },
+      undefined as never,
+      undefined as never,
+      {} as ExtensionToolContext,
+    );
+
+    expect(recoveries.peek("call-cav")).toEqual([{ type: "text", text: "caveman-bytes" }]);
+    expect(recoveries.peek("call-hdr")).toEqual([{ type: "text", text: "headroom-error" }]);
+    expect(recoveries.peek("call-bad")).toBeDefined();
   });
 });

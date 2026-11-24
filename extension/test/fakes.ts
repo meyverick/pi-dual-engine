@@ -34,11 +34,11 @@ export type FakePi = {
   providers: { name: string; config: Record<string, unknown> }[];
   mcp: { name: string; config: Record<string, unknown> }[];
   commands: { name: string; handler: (args: string, ctx: FakeCtx) => Promise<void> }[];
-  handlers: Map<string, ((event: unknown, ctx: FakeCtx) => Promise<void>)[]>;
+  handlers: Map<string, ((event: unknown, ctx: FakeCtx) => Promise<unknown>)[]>;
   models: ChatModel[];
   notices: { type: string; message: string }[];
   setModelCalls: ChatModel[];
-  emit(event: string, payload: unknown, ctx?: FakeCtx): Promise<void>;
+  emit(event: string, payload: unknown, ctx?: FakeCtx): Promise<unknown[]>;
   ctx: FakeCtx;
 };
 
@@ -93,7 +93,7 @@ export function makePi(
   const providers: FakePi["providers"] = [];
   const mcp: FakePi["mcp"] = [];
   const commands: FakePi["commands"] = [];
-  const handlers = new Map<string, ((event: unknown, ctx: FakeCtx) => Promise<void>)[]>();
+  const handlers = new Map<string, ((event: unknown, ctx: FakeCtx) => Promise<unknown>)[]>();
   const notices: { type: string; message: string }[] = [];
   const setModelCalls: ChatModel[] = [];
   const ctx = makeCtx(models, undefined, options.extras);
@@ -119,7 +119,7 @@ export function makePi(
     registerCommand: (name: string, options: { handler: FakePi["commands"][number]["handler"] }) => {
       commands.push({ name, handler: options.handler });
     },
-    on: (event: string, handler: (event: unknown, ctx: FakeCtx) => Promise<void>) => {
+    on: (event: string, handler: (event: unknown, ctx: FakeCtx) => Promise<unknown>) => {
       handlers.set(event, [...(handlers.get(event) ?? []), handler]);
       return () => {};
     },
@@ -146,7 +146,9 @@ export function makePi(
     setModelCalls,
     ctx,
     async emit(event, payload, target) {
-      for (const handler of handlers.get(event) ?? []) await handler(payload, target ?? ctx);
+      const results: unknown[] = [];
+      for (const handler of handlers.get(event) ?? []) results.push(await handler(payload, target ?? ctx));
+      return results;
     },
   };
   return fake;

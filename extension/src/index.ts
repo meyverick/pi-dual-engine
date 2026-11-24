@@ -1,13 +1,13 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { onProviderResponse } from "./breaker.ts";
 import { ensureProvider } from "./engine-pool.ts";
-import { createRetrieveTool, executeEngineTool } from "./retrieve.ts";
 import { retrieveFromHeadroom } from "./headroom-http.ts";
+import { createRecoveryBuffer, createRetrieveTool, executeEngineTool, restoreContent } from "./retrieve.ts";
 import { closeSession, openSession } from "./session.ts";
 import {
-  type DualEngineOptions,
   buildDeps,
   canHideDeclarations,
+  type DualEngineOptions,
   registerHeadroomMcp,
   resolvePaths,
 } from "./setup.ts";
@@ -23,6 +23,7 @@ export function createDualEngine(options: DualEngineOptions = {}) {
     const { agentDir } = resolvePaths(options);
     let session: SessionState | undefined;
     let registered = false;
+    const recoveries = createRecoveryBuffer();
 
     /** Every live Headroom port this session knows about; any of them can serve any handle. */
     const headroomPorts = (): number[] => (session ? [...new Set(session.ports.values())] : []);
@@ -39,6 +40,7 @@ export function createDualEngine(options: DualEngineOptions = {}) {
 
     pi.on("session_start", async (_event, ctx) => {
       flush(ctx);
+      recoveries.clear();
       // Action methods are unavailable during extension load, so the capability probe runs here.
       const capable = canHideDeclarations(pi);
       if (!capable) {
@@ -47,6 +49,7 @@ export function createDualEngine(options: DualEngineOptions = {}) {
         registered = true;
         pi.registerTool(
           createRetrieveTool({
+            recoveries,
             // Caveman answers through its own registered tool; Headroom answers over HTTP, because
             // its CCR store is on disk and shared, and its MCP tool name depends on the MCP backend.
             resolve: (engine, handle, toolCtx) =>
@@ -84,7 +87,25 @@ export function createDualEngine(options: DualEngineOptions = {}) {
       );
     });
 
+    pi.on("tool_result", async (event) => {
+      if (event.toolName !== "retrieve") return undefined;
+      const recorded = recoveries.peek(event.toolCallId);
+      if (!recorded) return undefined;
+      const restored = restoreContent(recorded, event.content);
+      return restored ? { content: restored } : undefined;
+    });
+
+    pi.on("message_end", async (event) => {
+      const message = event.message;
+      if (message.role !== "toolResult" || message.toolName !== "retrieve") return undefined;
+      const recorded = recoveries.take(message.toolCallId);
+      if (!recorded) return undefined;
+      const restored = restoreContent(recorded, message.content);
+      return restored ? { message: { ...message, content: restored } } : undefined;
+    });
+
     pi.on("session_shutdown", async () => {
+      recoveries.clear();
       if (session) closeSession(session, deps);
       session = undefined;
     });

@@ -1,0 +1,50 @@
+---
+name: Publish to VS Code Marketplace
+
+# Publishes the pi-sidekick extension when a GitHub Release is published
+# (e.g. tag v0.2.0), or manually from the Actions tab.
+#
+# No PAT needed: publishing uses Marketplace Trusted Publishing (OIDC).
+# The publisher "meyverick" must have a policy naming exactly:
+# repository owner "meyverick", repository "pi-sidekick",
+# workflow "publish.yml". Publisher page:
+# https://marketplace.visualstudio.com/manage/publishers/
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+# NOTE: the gate runs on macOS, the project's reference platform. Seven
+# tests are platform-sensitive (session-file timestamp ties, macOS tmpdir
+# discovery, terminal-adoption timing) and fail on ubuntu-latest while the
+# shipped code is platform-independent JS. Linux-porting the suite is
+# tracked follow-up work, not a publish blocker.
+jobs:
+  publish:
+    runs-on: macos-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Package gate (typecheck, tests, build, manifest, smoke)
+        run: ./scripts/check.sh
+
+      - name: Publish
+        run: npx -y @vscode/vsce publish --oidc

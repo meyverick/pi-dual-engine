@@ -8,7 +8,8 @@ This directory is the single codebase submodule: it holds the application source
 
 | Package      | What it is                                                                                                                                 |
 |--------------|--------------------------------------------------------------------------------------------------------------------------------------------|
-| `dual-engine/` | `dual-engine` (npm `pi-dual-engine`), a TypeScript pi extension that coordinates the Caveman harness engine with the Headroom wire engine. |
+| `messenger/`   | `messenger` (npm `pi-messenger`), a TypeScript pi extension and shared loopback MCP daemon for project-scoped inter-agent discussions. |
+| `team/`        | `team` (npm `pi-team`), a minimal project-local agent persona loader (`--agent <slug>`) stacking `./.agents/<slug>/AGENTS.md` and `skills/`. |
 
 ## Why it exists
 
@@ -18,13 +19,10 @@ Caveman and Headroom both compress agent context and both recover originals by h
 
 Everything runs through `bun`, from this directory:
 
-- `bun run --cwd dual-engine format` checks formatting.
-- `bun run --cwd dual-engine lint` runs the linter and the type checker.
-- `bun run --cwd dual-engine test` runs the unit tests.
-- `bun run --cwd dual-engine build` writes `dual-engine/dist/index.js`.
+- `bun run --cwd messenger check` runs format, lint, unit tests, and build.
+- `bun run --cwd team check` runs format, lint, unit tests, and build.
 - `bun scripts/check.ts` runs the six-slot gate; add `--quick` to skip the clean-clone sandbox and the headless smoke test.
 
 ## Documentation
 
 - [Module wiki](wiki/index.md) walks from install to internals.
-- [Extension guide](dual-engine/README.md) covers configuration, engine lifecycle and notice text.

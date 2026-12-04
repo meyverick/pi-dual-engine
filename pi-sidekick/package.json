@@ -1,0 +1,194 @@
+{
+  "name": "pi-sidekick",
+  "displayName": "Pi Sidekick",
+  "description": "Session and extension sidebar for the pi coding agent",
+  "version": "0.2.0",
+  "publisher": "meyverick",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/meyverick/pi-sidekick.git"
+  },
+  "categories": [
+    "AI",
+    "Programming Languages"
+  ],
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "pi-container",
+          "title": "Pi",
+          "icon": "media/pi-logo.svg"
+        }
+      ]
+    },
+    "views": {
+      "pi-container": [
+        {
+          "id": "pi.sessionsView",
+          "name": "Sessions"
+        },
+        {
+          "id": "pi.extensionsView",
+          "name": "Pi Extensions",
+          "visibility": "collapsed"
+        },
+        {
+          "id": "pi.configView",
+          "name": "Pi Config",
+          "visibility": "collapsed"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "pi.session.new",
+        "title": "New Session",
+        "icon": "$(plus)"
+      },
+      {
+        "command": "pi.session.open",
+        "title": "Open Session"
+      },
+      {
+        "command": "pi.session.rename",
+        "title": "Rename Session",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "pi.session.delete",
+        "title": "Delete Session",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "pi.extension.install",
+        "title": "Install Pi Package...",
+        "icon": "$(plus)"
+      },
+      {
+        "command": "pi.extension.update",
+        "title": "Update",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "pi.extension.uninstall",
+        "title": "Uninstall",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "pi.self.update",
+        "title": "Update Pi",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "pi.updates.refresh",
+        "title": "Check for Updates",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "pi.config.refresh",
+        "title": "Refresh Pi Config",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "pi.subagents.open",
+        "title": "Open Run Output"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "pi.session.new",
+          "when": "view == pi.sessionsView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "pi.self.update",
+          "when": "view == pi.sessionsView && pi.piUpdateAvailable",
+          "group": "navigation@2"
+        },
+        {
+          "command": "pi.updates.refresh",
+          "when": "view == pi.sessionsView",
+          "group": "navigation@3"
+        },
+        {
+          "command": "pi.updates.refresh",
+          "when": "view == pi.extensionsView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "pi.config.refresh",
+          "when": "view == pi.configView",
+          "group": "navigation@1"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "pi.extension.install",
+          "when": "view == pi.extensionsView && viewItem == piScopeGroup",
+          "group": "inline"
+        },
+        {
+          "command": "pi.extension.update",
+          "when": "view == pi.extensionsView && viewItem == piPackageItemUpdatable",
+          "group": "inline"
+        },
+        {
+          "command": "pi.session.rename",
+          "when": "view == pi.sessionsView && viewItem == piSessionItem",
+          "group": "1_modification"
+        },
+        {
+          "command": "pi.session.delete",
+          "when": "view == pi.sessionsView && viewItem == piSessionItem",
+          "group": "2_destructive"
+        },
+        {
+          "command": "pi.subagents.open",
+          "when": "view == pi.sessionsView && viewItem == piSubagentRun",
+          "group": "0_action"
+        },
+        {
+          "command": "pi.extension.update",
+          "when": "view == pi.extensionsView && viewItem == piPackageItem",
+          "group": "0_action"
+        },
+        {
+          "command": "pi.extension.uninstall",
+          "when": "view == pi.extensionsView && viewItem == piPackageItem",
+          "group": "1_modification"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Pi",
+      "properties": {
+        "pi.executablePath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the pi executable. Leave empty to resolve it from PATH, then from a login shell."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "terminal.integrated.tabs.title": "${sequence}"
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "typecheck": "tsc -p ./ --noEmit",
+    "test": "npm run compile && node --test \"test/**/*.test.js\""
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.4.5"
+  }
+}

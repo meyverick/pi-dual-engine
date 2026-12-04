@@ -12,14 +12,14 @@ status: draft
 ## Prerequisites
 
 - `bun`, the only script runtime in this repository.
-- `pi` 1.4 or newer, which loads the extension from `extension/dist/index.js`.
+- `pi` 1.4 or newer, which loads the extension from `dual-engine/dist/index.js`.
 - Optional at runtime: `caveman` on `PATH`, and `headroom` installed with
   `uv tool install --python 3.13 "headroom-ai[mcp]"`.
 
 ## Build and test
 
-From this directory, `bun run --cwd extension build` writes the bundle, and
-`bun run --cwd extension test` runs the unit tests. The full gate is
+From this directory, `bun run --cwd dual-engine build` writes the bundle, and
+`bun run --cwd dual-engine test` runs the unit tests. The full gate is
 `bun scripts/check.ts`; `--quick` skips the clean-clone sandbox and the
 headless smoke test.
 

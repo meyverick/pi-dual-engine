@@ -103,4 +103,4 @@ The two blocks are never summed. Caveman measures harness work on the transcript
 ## Verified behaviour
 
 - `bun test` covers handle dispatch, engine derivation, identity probes, lifecycle adoption and ownership, retrieval dispatch, the degradation matrix, and the no-writes guarantee for user configuration.
-- `bun extension/scripts/smoke.ts` starts pi with the built extension and a re-masking sibling stub loaded after it, runs a two-turn exchange through a stub provider, and asserts that turn 1 declares exactly one retrieval tool (`retrieve`) and turn 2 receives the unmasked recovered payload.
+- `bun dual-engine/scripts/smoke.ts` starts pi with the built extension and a re-masking sibling stub loaded after it, runs a two-turn exchange through a stub provider, and asserts that turn 1 declares exactly one retrieval tool (`retrieve`) and turn 2 receives the unmasked recovered payload.

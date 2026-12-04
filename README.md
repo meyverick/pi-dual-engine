@@ -8,7 +8,7 @@ This directory is the single codebase submodule: it holds the application source
 
 | Package      | What it is                                                                                                                                 |
 |--------------|--------------------------------------------------------------------------------------------------------------------------------------------|
-| `extension/` | `dual-engine` (npm `pi-dual-engine`), a TypeScript pi extension that coordinates the Caveman harness engine with the Headroom wire engine. |
+| `dual-engine/` | `dual-engine` (npm `pi-dual-engine`), a TypeScript pi extension that coordinates the Caveman harness engine with the Headroom wire engine. |
 
 ## Why it exists
 
@@ -18,13 +18,13 @@ Caveman and Headroom both compress agent context and both recover originals by h
 
 Everything runs through `bun`, from this directory:
 
-- `bun run --cwd extension format` checks formatting.
-- `bun run --cwd extension lint` runs the linter and the type checker.
-- `bun run --cwd extension test` runs the unit tests.
-- `bun run --cwd extension build` writes `extension/dist/index.js`.
+- `bun run --cwd dual-engine format` checks formatting.
+- `bun run --cwd dual-engine lint` runs the linter and the type checker.
+- `bun run --cwd dual-engine test` runs the unit tests.
+- `bun run --cwd dual-engine build` writes `dual-engine/dist/index.js`.
 - `bun scripts/check.ts` runs the six-slot gate; add `--quick` to skip the clean-clone sandbox and the headless smoke test.
 
 ## Documentation
 
 - [Module wiki](wiki/index.md) walks from install to internals.
-- [Extension guide](extension/README.md) covers configuration, engine lifecycle and notice text.
+- [Extension guide](dual-engine/README.md) covers configuration, engine lifecycle and notice text.

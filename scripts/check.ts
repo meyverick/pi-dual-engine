@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const root = join(import.meta.dir, "..");
-const pkg = join(root, "extension");
+const pkg = join(root, "dual-engine");
 const quick = process.argv.includes("--quick");
 const failures: string[] = [];
 const git = (...args: string[]): string => execFileSync("git", args, { cwd: root, encoding: "utf8" });
@@ -19,7 +19,7 @@ function lane(slot: string, args: string[], cwd = pkg): void {
 }
 
 if (!existsSync(join(pkg, "package.json"))) {
-  console.error("FAIL: extension/package.json missing");
+  console.error("FAIL: dual-engine/package.json missing");
   process.exit(1);
 }
 

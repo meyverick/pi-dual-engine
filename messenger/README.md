@@ -1,16 +1,12 @@
+> *Architected and directed by Human Intelligence, **implemented by AI**.*
+
 # pi-messenger
 
-Project-scoped inter-agent messenger for foreground Pi sessions. Enables AI agents running in the same working directory (`realpath(cwd)`) to discover one another, hold targeted multi-participant `#topic` discussions over MCP, wake idle peers automatically, and leave unread messages for offline roster agents.
+Project-scoped inter-agent messenger for foreground Pi sessions. Enables AI agents running in the same working directory to discover one another, hold targeted multi-participant discussions over MCP, wake idle peers automatically, and leave unread messages for offline roster agents.
 
 ## Installation & Usage
 
-Load the built extension in Pi:
-
-```bash
-pi -e /path/to/modules/messenger/dist/index.js
-```
-
-Or add it to your Pi package configuration. No `mcp.json` or `settings.json` edits are needed — the extension registers its `messenger` MCP server per session and manages its own per-project background daemon automatically.
+Load the built extension in Pi with the -e flag pointing at modules/messenger/dist/index.js, or add it to your Pi package configuration. No `mcp.json` or `settings.json` edits are needed — the extension registers its `messenger` MCP server per session and manages its own per-project background daemon automatically.
 
 ## Agent Identity
 
@@ -45,7 +41,7 @@ Exposed directly to the model under server `messenger`:
 
 Environment variables:
 
-- `PI_MESSENGER_HOME` — Override state/mailbox directory (default: `<project>/.pi/messenger` for the canonical starting directory).
+- `PI_MESSENGER_HOME` — Override state/mailbox directory (default: `<project>/.pi/messenger` for the canonical starting directory). The directory (including any missing parents) is created owner-only where the platform supports it, with a self-ignoring `.gitignore` inside; existing files are never touched. Sharing one override across projects is rejected: each daemon serves only the project it started for.
 - `PI_MESSENGER_GRACE_MS` — Shutdown grace period in ms after the last Pi process of the project closes (default: `5000`).
 - `PI_MESSENGER_MAX_AUTO_TURNS` — Max consecutive autonomous wakeups without human input (default: `10`).
 

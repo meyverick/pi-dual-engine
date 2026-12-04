@@ -202,7 +202,7 @@ export async function startMessengerDaemon(options: {
         }
         if (canonicalizeCwd(body.cwd) !== boundProject) {
           sendJson(res, 409, {
-            error: `Daemon is bound to a different project (expected ${boundProject}).`,
+            error: "Daemon is bound to a different project.",
           });
           return;
         }

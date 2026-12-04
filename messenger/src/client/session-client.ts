@@ -97,10 +97,14 @@ export class MessengerSessionClient {
       }),
     });
     if (!resp.ok) {
-      throw new SessionRegistrationError(
-        resp.status,
-        `Failed to register messenger session (HTTP ${resp.status})`,
-      );
+      let detail = `Failed to register messenger session (HTTP ${resp.status})`;
+      try {
+        const body = (await resp.json()) as { error?: unknown };
+        if (typeof body.error === "string" && body.error) detail = body.error;
+      } catch {
+        // Fall back to the generic message when the body is unreadable.
+      }
+      throw new SessionRegistrationError(resp.status, detail);
     }
     const registration = (await resp.json()) as RegisterResponse;
     const client = new MessengerSessionClient(info, registration, options.handlers ?? {});

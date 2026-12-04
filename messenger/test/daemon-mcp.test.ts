@@ -255,6 +255,7 @@ describe("Messenger daemon HTTP, SSE, and MCP", () => {
         body: JSON.stringify({ pid: process.pid, cwd: projectA, requestedHandle: "alpha" }),
       });
       expect(regA.status).toBe(200);
+      const regABody = (await regA.json()) as { sessionId: string };
 
       const regB = await fetch(`http://127.0.0.1:${daemonB.port}/api/sessions`, {
         method: "POST",
@@ -277,8 +278,19 @@ describe("Messenger daemon HTTP, SSE, and MCP", () => {
       });
       expect(crossB.status).toBe(409);
 
-      // Closing daemon A does not affect daemon B
-      await daemonA.close();
+      // Unregistering A's last session lets A's grace period (200ms) expire and shut it
+      // down on its own, while B keeps serving its project.
+      const unregisterA = await fetch(
+        `http://127.0.0.1:${daemonA.port}/api/sessions/${encodeURIComponent(regABody.sessionId)}`,
+        { method: "DELETE", headers: { Authorization: `Bearer ${daemonA.token}` } },
+      );
+      expect(unregisterA.status).toBe(200);
+      await new Promise((r) => setTimeout(r, 800));
+      await expect(
+        fetch(`http://127.0.0.1:${daemonA.port}/health`, {
+          headers: { Authorization: `Bearer ${daemonA.token}` },
+        }),
+      ).rejects.toThrow();
       const stillB = await fetch(`http://127.0.0.1:${daemonB.port}/health`, {
         headers: { Authorization: `Bearer ${daemonB.token}` },
       });

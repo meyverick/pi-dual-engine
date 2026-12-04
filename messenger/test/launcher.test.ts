@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureDaemon, startupLockPath } from "../src/client/launcher.ts";
-import { writeDaemonInfoAtomic } from "../src/daemon/server.ts";
+import { daemonInfoPath, writeDaemonInfoAtomic } from "../src/daemon/server.ts";
 
 const tempDirs: string[] = [];
 
@@ -44,6 +44,19 @@ describe("ensureDaemon launcher", () => {
     });
     expect(info.port).toBe(43210);
     expect(spawned).toBe(0);
+  });
+
+  test("daemon record is owner-only", () => {
+    if (process.platform === "win32") return;
+    const home = makeDir();
+    writeDaemonInfoAtomic(home, {
+      pid: process.pid,
+      port: 43210,
+      token: "secret-token",
+      startedAt: Date.now(),
+      version: "0.1.0",
+    });
+    expect(statSync(daemonInfoPath(home)).mode & 0o777).toBe(0o600);
   });
 
   test("reclaims stale startup lock and spawns once", async () => {

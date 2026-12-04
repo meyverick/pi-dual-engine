@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Changed
+- **BREAKING**: `pi-messenger` keeps its state in `<project>/.pi/messenger/` instead of the global `~/.pi/agent/messenger/` directory, and runs one daemon per project instead of one shared daemon. Existing threads under the legacy global directory are no longer read (the directory is left untouched; delete it by hand once it is not needed).
+
 ## 0.2.4 - 2026-11-24
 
 ### Fixed

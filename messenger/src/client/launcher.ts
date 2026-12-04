@@ -5,15 +5,17 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultIsPidAlive } from "../daemon/registry.ts";
 import { readDaemonInfo } from "../daemon/server.ts";
+import { ensureStateDir } from "../project.ts";
 import type { DaemonInfo } from "../types.ts";
 
 export type LauncherDeps = {
   readonly homeDir: string;
+  readonly projectCwd: string;
   readonly daemonEntryPath?: string;
   readonly timeoutMs?: number;
   readonly isPidAlive?: (pid: number) => boolean;
   readonly probeHealth?: (info: DaemonInfo) => Promise<boolean>;
-  readonly spawnDaemon?: (daemonEntryPath: string, homeDir: string) => void;
+  readonly spawnDaemon?: (daemonEntryPath: string, homeDir: string, projectCwd: string) => void;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly now?: () => number;
 };
@@ -54,8 +56,8 @@ export async function defaultProbeHealth(info: DaemonInfo): Promise<boolean> {
   }
 }
 
-export function defaultSpawnDaemon(daemonEntryPath: string, homeDir: string): void {
-  const child = spawn(process.execPath, [daemonEntryPath, homeDir], {
+export function defaultSpawnDaemon(daemonEntryPath: string, homeDir: string, projectCwd: string): void {
+  const child = spawn(process.execPath, [daemonEntryPath, homeDir, projectCwd], {
     detached: true,
     stdio: "ignore",
     windowsHide: true,
@@ -139,6 +141,8 @@ export async function ensureDaemon(deps: LauncherDeps): Promise<DaemonInfo> {
   const now = deps.now ?? Date.now;
   const daemonEntryPath = deps.daemonEntryPath ?? defaultDaemonEntryPath();
 
+  ensureStateDir(deps.homeDir);
+
   const existing = await verifyExistingDaemon(deps.homeDir, isPidAlive, probeHealth);
   if (existing) return existing;
 
@@ -170,7 +174,7 @@ export async function ensureDaemon(deps: LauncherDeps): Promise<DaemonInfo> {
     const adopted = await verifyExistingDaemon(deps.homeDir, isPidAlive, probeHealth);
     if (adopted) return adopted;
 
-    spawnDaemon(daemonEntryPath, deps.homeDir);
+    spawnDaemon(daemonEntryPath, deps.homeDir, deps.projectCwd);
 
     while (now() < deadline) {
       await sleep(80);

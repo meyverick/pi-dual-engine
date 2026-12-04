@@ -1,8 +1,9 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import { canonicalizeCwd, ensureStateDir } from "../project.ts";
 import { MessengerStore, MessengerStoreError } from "../store.ts";
 import type { DaemonInfo } from "../types.ts";
 import { handleMcpHttpRequest } from "./mcp.ts";
@@ -46,7 +47,7 @@ export function readDaemonInfo(homeDir: string): DaemonInfo | undefined {
 }
 
 export function writeDaemonInfoAtomic(homeDir: string, info: DaemonInfo): void {
-  mkdirSync(homeDir, { recursive: true });
+  ensureStateDir(homeDir);
   const target = daemonInfoPath(homeDir);
   const temp = `${target}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync(temp, JSON.stringify(info, null, 2), { encoding: "utf8", mode: 0o600 });
@@ -104,6 +105,7 @@ function constantTimeTokenMatch(provided: string | undefined, expected: string):
 
 export async function startMessengerDaemon(options: {
   readonly homeDir: string;
+  readonly projectCwd: string;
   readonly graceMs?: number;
   readonly sweepIntervalMs?: number;
   readonly isPidAlive?: (pid: number) => boolean;
@@ -111,6 +113,7 @@ export async function startMessengerDaemon(options: {
   readonly onShutdown?: () => void;
 }): Promise<DaemonInstance> {
   const token = randomBytes(32).toString("hex");
+  const boundProject = canonicalizeCwd(options.projectCwd);
   const store = new MessengerStore(options.homeDir);
 
   let serverRef: Server | undefined;
@@ -195,6 +198,12 @@ export async function startMessengerDaemon(options: {
           | undefined;
         if (!body || typeof body.pid !== "number" || typeof body.cwd !== "string") {
           sendJson(res, 400, { error: "Missing pid or cwd" });
+          return;
+        }
+        if (canonicalizeCwd(body.cwd) !== boundProject) {
+          sendJson(res, 409, {
+            error: `Daemon is bound to a different project (expected ${boundProject}).`,
+          });
           return;
         }
         const registered = registry.register({
@@ -359,7 +368,7 @@ export async function startMessengerDaemon(options: {
   const addr = server.address() as AddressInfo;
   const port = addr.port;
   if (options.writeStateFile !== false) {
-    if (!existsSync(options.homeDir)) mkdirSync(options.homeDir, { recursive: true });
+    ensureStateDir(options.homeDir);
     writeDaemonInfoAtomic(options.homeDir, {
       pid: process.pid,
       port,

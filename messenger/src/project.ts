@@ -1,12 +1,38 @@
 import { createHash } from "node:crypto";
+import { chmodSync, closeSync, mkdirSync, openSync, writeFileSync } from "node:fs";
 import { realpathSync } from "node:fs";
-import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
-export function resolveMessengerHome(override?: string): string {
-  return override ?? process.env.PI_MESSENGER_HOME ?? join(homedir(), ".pi", "agent", "messenger");
+export function resolveMessengerHome(canonicalCwd: string, override?: string): string {
+  return override ?? process.env.PI_MESSENGER_HOME ?? join(canonicalCwd, ".pi", "messenger");
+}
+
+/**
+ * Create the project-local messenger state directory (owner-only where supported)
+ * and place a self-ignoring `.gitignore` inside it. Never touches files outside `dir`.
+ * Idempotent: safe to call on every startup.
+ */
+export function ensureStateDir(dir: string): string {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(dir, 0o700);
+  } catch {
+    // Windows ignores POSIX mode bits.
+  }
+  const ignoreFile = join(dir, ".gitignore");
+  try {
+    const fd = openSync(ignoreFile, "wx", 0o600);
+    try {
+      writeFileSync(fd, "*\n", "utf8");
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  return dir;
 }
 
 /**

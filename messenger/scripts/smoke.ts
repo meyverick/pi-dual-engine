@@ -1,10 +1,11 @@
 /**
  * Headless E2E smoke test:
  * Exercises multiple real `pi --print` sessions against a stub OpenAI-compatible provider:
- * 1. Session 1 (@frontend in projectA) starts the daemon, calls list_agents & create_thread (targeting backend + offline qa).
- * 2. Session 2 (@backend in projectA) adopts the daemon, receives the unread nudge, calls read_thread & send_message.
- * 3. Session 3 (@other in projectB) verifies strict project isolation.
- * 4. Asserts zero mcp.json mutation, read-only .agents/qa/AGENTS.md, and clean daemon exit after last Pi closes.
+ * 1. Session 1 (@frontend in projectA) starts projectA's daemon, calls list_agents & create_thread (targeting backend + offline qa).
+ * 2. Session 2 (@backend in projectA) adopts projectA's daemon, receives the unread nudge, calls read_thread & send_message.
+ * 3. Session 3 (@other in projectB) starts projectB's own daemon and verifies strict project isolation.
+ * 4. Asserts per-project `.pi/messenger/` state (daemon.json + self-ignoring .gitignore), zero mcp.json mutation,
+ *    read-only .agents/qa/AGENTS.md, untouched project root .gitignore, and clean daemon exit per project.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,9 +14,10 @@ import { join } from "node:path";
 const BUILT = join(import.meta.dir, "..", "dist", "index.js");
 const root = mkdtempSync(join(tmpdir(), "messenger-smoke-"));
 const agentDir = join(root, "agent");
-const messengerHome = join(root, "messenger-home");
 const projectA = join(root, "project-a");
 const projectB = join(root, "project-b");
+const stateA = join(projectA, ".pi", "messenger");
+const stateB = join(projectB, ".pi", "messenger");
 
 mkdirSync(agentDir, { recursive: true });
 mkdirSync(join(projectA, ".agents", "qa"), { recursive: true });
@@ -23,6 +25,7 @@ mkdirSync(join(projectA, ".agents", "backend"), { recursive: true });
 mkdirSync(projectB, { recursive: true });
 writeFileSync(join(projectA, ".agents", "qa", "AGENTS.md"), "# QA Persona\n", "utf8");
 writeFileSync(join(projectA, ".agents", "backend", "AGENTS.md"), "# Backend Persona\n", "utf8");
+writeFileSync(join(projectA, ".gitignore"), "dist/\n", "utf8");
 
 type CapturedRequest = {
   readonly messages: readonly { role?: string; content?: unknown }[];
@@ -183,7 +186,6 @@ async function runPiSession(
     env: {
       ...process.env,
       PI_CODING_AGENT_DIR: agentDir,
-      PI_MESSENGER_HOME: messengerHome,
       PI_MESSENGER_GRACE_MS: "400",
     },
     stdout: "pipe",
@@ -241,6 +243,21 @@ async function main(): Promise<number> {
     return 1;
   }
 
+  // projectA's daemon record is checked before projectB's session runs: its grace
+  // period may elapse while the projectB session is in flight.
+  if (!existsSync(join(stateA, "daemon.json"))) {
+    console.error("smoke: project-a has no .pi/messenger/daemon.json while its daemon should run");
+    return 1;
+  }
+  if (readFileSync(join(stateA, ".gitignore"), "utf8") !== "*\n") {
+    console.error("smoke: project-a .pi/messenger/.gitignore is not self-ignoring");
+    return 1;
+  }
+  if (readFileSync(join(stateA, "threads.json"), "utf8").includes("project-b")) {
+    console.error("smoke: projectA state leaked projectB data");
+    return 1;
+  }
+
   // Run third session in projectB to verify isolation
   const other = await runPiSession("other", projectB, "other", "List agents and threads");
   if (other.code !== 0) {
@@ -252,11 +269,27 @@ async function main(): Promise<number> {
     console.error(`smoke: project isolation leaked into projectB:\n${otherToolResults}`);
     return 1;
   }
+  if (!existsSync(join(stateB, "daemon.json"))) {
+    console.error("smoke: project-b has no .pi/messenger/daemon.json while its daemon should run");
+    return 1;
+  }
+  if (readFileSync(join(stateB, ".gitignore"), "utf8") !== "*\n") {
+    console.error("smoke: project-b .pi/messenger/.gitignore is not self-ignoring");
+    return 1;
+  }
 
-  // Wait past PI_MESSENGER_GRACE_MS (400ms) and verify daemon exited and cleaned daemon.json
+  // Wait past PI_MESSENGER_GRACE_MS (400ms) and verify each project's daemon exited cleanly.
   await new Promise((r) => setTimeout(r, 900));
-  if (existsSync(join(messengerHome, "daemon.json"))) {
-    console.error("smoke: daemon.json still present after last Pi process closed");
+  if (existsSync(join(stateA, "daemon.json"))) {
+    console.error("smoke: projectA daemon.json still present after last Pi process closed");
+    return 1;
+  }
+  if (existsSync(join(stateB, "daemon.json"))) {
+    console.error("smoke: projectB daemon.json still present after last Pi process closed");
+    return 1;
+  }
+  if (readFileSync(join(projectA, ".gitignore"), "utf8") !== "dist/\n") {
+    console.error("smoke: projectA root .gitignore was mutated");
     return 1;
   }
   if (existsSync(join(agentDir, "mcp.json"))) {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -36,15 +36,19 @@ async function connectMcpClient(port: number, token: string, sessionId: string):
 }
 
 describe("Messenger daemon HTTP, SSE, and MCP", () => {
-  test("enforces bearer auth, isolates projects, streams SSE, and serves all 7 MCP tools", async () => {
+  test("enforces bearer auth, rejects foreign projects, accepts symlink aliases, and serves all 7 MCP tools", async () => {
     const home = makeDir("daemon-home-");
     const projectA = makeDir("proj-a-");
     const projectB = makeDir("proj-b-");
     mkdirSync(join(projectA, ".agents", "qa"), { recursive: true });
     writeFileSync(join(projectA, ".agents", "qa", "AGENTS.md"), "# QA\n", "utf8");
+    const linkA = join(tmpdir(), `proj-a-link-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    symlinkSync(projectA, linkA);
+    cleanupDirs.push(linkA);
 
     const daemon = await startMessengerDaemon({
       homeDir: home,
+      projectCwd: projectA,
       graceMs: 5_000,
       sweepIntervalMs: 0,
       isPidAlive: () => true,
@@ -82,13 +86,24 @@ describe("Messenger daemon HTTP, SSE, and MCP", () => {
         })
       ).json()) as { sessionId: string; handle: string };
 
-      const regOtherProj = (await (
-        await fetch(`${base}/api/sessions`, {
-          method: "POST",
-          headers: authHeaders,
-          body: JSON.stringify({ pid: process.pid, cwd: projectB, requestedHandle: "backend" }),
-        })
-      ).json()) as { sessionId: string; handle: string };
+      // Foreign project is rejected with 409 and creates no session
+      const foreignResp = await fetch(`${base}/api/sessions`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ pid: process.pid, cwd: projectB, requestedHandle: "backend" }),
+      });
+      expect(foreignResp.status).toBe(409);
+      expect(daemon.registry.size).toBe(2);
+
+      // Symlink alias to the same project is accepted
+      const linkResp = await fetch(`${base}/api/sessions`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ pid: process.pid, cwd: linkA, requestedHandle: "linkbot" }),
+      });
+      expect(linkResp.status).toBe(200);
+      const linkReg = (await linkResp.json()) as { sessionId: string; handle: string };
+      expect(linkReg.handle).toBe("linkbot");
 
       // Attach SSE listener on backend
       const sseController = new AbortController();
@@ -102,23 +117,15 @@ describe("Messenger daemon HTTP, SSE, and MCP", () => {
 
       const frontClient = await connectMcpClient(daemon.port, daemon.token, regFront.sessionId);
       const backClient = await connectMcpClient(daemon.port, daemon.token, regBack.sessionId);
-      const otherClient = await connectMcpClient(daemon.port, daemon.token, regOtherProj.sessionId);
 
-      // list_agents includes frontend, backend, and offline qa, but NOT projectB
+      // list_agents includes frontend, backend, linkbot, and offline qa
       const agentsRes = await frontClient.callTool({ name: "list_agents", arguments: {} });
       const agentsStructured = agentsRes.structuredContent as {
         agents: { handle: string; status: string; source: string }[];
       };
-      expect(agentsStructured.agents.map((a) => `${a.handle}:${a.status}`)).toEqual([
-        "backend:online",
-        "frontend:online",
-        "qa:offline",
-      ]);
-
-      // Other project only sees itself
-      const otherAgents = (await otherClient.callTool({ name: "list_agents", arguments: {} }))
-        .structuredContent as { agents: { handle: string }[] };
-      expect(otherAgents.agents.map((a) => a.handle)).toEqual(["backend"]);
+      expect(agentsStructured.agents.map((a) => `${a.handle}:${a.status}`).sort()).toEqual(
+        ["backend:online", "frontend:online", "linkbot:online", "qa:offline"].sort(),
+      );
 
       // Unknown recipient fails cleanly
       const badCreate = await frontClient.callTool({
@@ -200,9 +207,87 @@ describe("Messenger daemon HTTP, SSE, and MCP", () => {
       sseController.abort();
       await frontClient.close();
       await backClient.close();
-      await otherClient.close();
     } finally {
       await daemon.close();
+    }
+  });
+
+  test("two projects run independent daemons with independent ports, tokens, and lifetimes", async () => {
+    const homeA = makeDir("daemon-a-");
+    const homeB = makeDir("daemon-b-");
+    const projectA = makeDir("two-a-");
+    const projectB = makeDir("two-b-");
+
+    const daemonA = await startMessengerDaemon({
+      homeDir: homeA,
+      projectCwd: projectA,
+      graceMs: 200,
+      sweepIntervalMs: 0,
+      isPidAlive: () => true,
+      writeStateFile: false,
+    });
+    const daemonB = await startMessengerDaemon({
+      homeDir: homeB,
+      projectCwd: projectB,
+      graceMs: 60_000,
+      sweepIntervalMs: 0,
+      isPidAlive: () => true,
+      writeStateFile: false,
+    });
+
+    try {
+      expect(daemonA.port).not.toBe(daemonB.port);
+      expect(daemonA.token).not.toBe(daemonB.token);
+
+      const headersA = {
+        Authorization: `Bearer ${daemonA.token}`,
+        "Content-Type": "application/json",
+      };
+      const headersB = {
+        Authorization: `Bearer ${daemonB.token}`,
+        "Content-Type": "application/json",
+      };
+
+      // Each daemon serves its own project
+      const regA = await fetch(`http://127.0.0.1:${daemonA.port}/api/sessions`, {
+        method: "POST",
+        headers: headersA,
+        body: JSON.stringify({ pid: process.pid, cwd: projectA, requestedHandle: "alpha" }),
+      });
+      expect(regA.status).toBe(200);
+
+      const regB = await fetch(`http://127.0.0.1:${daemonB.port}/api/sessions`, {
+        method: "POST",
+        headers: headersB,
+        body: JSON.stringify({ pid: process.pid, cwd: projectB, requestedHandle: "beta" }),
+      });
+      expect(regB.status).toBe(200);
+
+      // Cross-project registration is rejected on both
+      const crossA = await fetch(`http://127.0.0.1:${daemonA.port}/api/sessions`, {
+        method: "POST",
+        headers: headersA,
+        body: JSON.stringify({ pid: process.pid, cwd: projectB }),
+      });
+      expect(crossA.status).toBe(409);
+      const crossB = await fetch(`http://127.0.0.1:${daemonB.port}/api/sessions`, {
+        method: "POST",
+        headers: headersB,
+        body: JSON.stringify({ pid: process.pid, cwd: projectA }),
+      });
+      expect(crossB.status).toBe(409);
+
+      // Closing daemon A does not affect daemon B
+      await daemonA.close();
+      const stillB = await fetch(`http://127.0.0.1:${daemonB.port}/health`, {
+        headers: { Authorization: `Bearer ${daemonB.token}` },
+      });
+      expect(stillB.status).toBe(200);
+      const health = (await stillB.json()) as { activeSessions?: number };
+      expect(health.activeSessions).toBe(1);
+    } finally {
+      await daemonA.close().catch(() => undefined);
+      await daemonB.close();
     }
   });
 });

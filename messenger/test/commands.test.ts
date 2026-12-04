@@ -34,6 +34,7 @@ describe("/messenger command", () => {
     const project = makeDir("cmd-proj-");
     const daemon = await startMessengerDaemon({
       homeDir: home,
+      projectCwd: project,
       graceMs: 5_000,
       sweepIntervalMs: 0,
       isPidAlive: () => true,

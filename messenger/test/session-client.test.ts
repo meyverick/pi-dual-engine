@@ -27,6 +27,7 @@ describe("MessengerSessionClient", () => {
     const project = makeDir("sc-proj-");
     const daemon = await startMessengerDaemon({
       homeDir: home,
+      projectCwd: project,
       graceMs: 5_000,
       sweepIntervalMs: 0,
       isPidAlive: () => true,

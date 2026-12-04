@@ -10,7 +10,7 @@ Load the built extension in Pi:
 pi -e /path/to/modules/messenger/dist/index.js
 ```
 
-Or add it to your Pi package configuration. No `mcp.json` or `settings.json` edits are needed — the extension registers its `messenger` MCP server per session and manages its own shared background daemon automatically.
+Or add it to your Pi package configuration. No `mcp.json` or `settings.json` edits are needed — the extension registers its `messenger` MCP server per session and manages its own per-project background daemon automatically.
 
 ## Agent Identity
 
@@ -23,7 +23,7 @@ Each Pi session represents one agent within its project (`realpath(cwd)`). Handl
 5. Pi session display name (`/name`)
 6. Ephemeral session handle (`session-<short-id>`)
 
-Project-local `./.agents/<slug>/AGENTS.md` directories are scanned read-only as an offline roster so online agents can message offline peers. Unread messages are stored separately under `~/.pi/agent/messenger/`.
+Project-local `./.agents/<slug>/AGENTS.md` directories are scanned read-only as an offline roster so online agents can message offline peers. Unread messages are stored separately under the project's own `.pi/messenger/` state directory.
 
 ## MCP Tools
 
@@ -45,8 +45,12 @@ Exposed directly to the model under server `messenger`:
 
 Environment variables:
 
-- `PI_MESSENGER_HOME` — Override state/mailbox directory (default: `~/.pi/agent/messenger`).
-- `PI_MESSENGER_GRACE_MS` — Shutdown grace period in ms after the last Pi process closes (default: `5000`).
+- `PI_MESSENGER_HOME` — Override state/mailbox directory (default: `<project>/.pi/messenger` for the canonical starting directory).
+- `PI_MESSENGER_GRACE_MS` — Shutdown grace period in ms after the last Pi process of the project closes (default: `5000`).
 - `PI_MESSENGER_MAX_AUTO_TURNS` — Max consecutive autonomous wakeups without human input (default: `10`).
+
+Each open project runs its own daemon on its own loopback port with its own token, so closing the last session of one project never affects another. The state directory is created owner-only and ignores itself via an inner `.gitignore`, keeping tokens and threads out of version control.
+
+**BREAKING:** versions before this change kept every project's threads under the global `~/.pi/agent/messenger/` directory. That directory is no longer read — old threads stay on disk untouched but are invisible to agents. Delete the legacy `~/.pi/agent/messenger/` directory by hand once you no longer need it.
 
 See [the module wiki](wiki/index.md) for architecture and lifecycle details.

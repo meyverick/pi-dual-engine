@@ -7,7 +7,7 @@ import {
 } from "./client/session-client.ts";
 import type { SseEvent } from "./daemon/registry.ts";
 import { resolveRequestedHandle } from "./identity.ts";
-import { resolveMessengerHome } from "./project.ts";
+import { canonicalizeCwd, resolveMessengerHome } from "./project.ts";
 import type { PendingNudgeItem } from "./types.ts";
 import { NUDGE_CUSTOM_TYPE, formatNudgeText, notifyBusyToast, updateFooterStatus } from "./ui.ts";
 
@@ -111,13 +111,14 @@ export class MessengerController {
 
   private async connectWithRetry(
     homeDir: string,
+    projectCwd: string,
     ctx: ExtensionContext,
     requestedHandle: string | undefined,
   ): Promise<{ readonly client: MessengerSessionClient; readonly registration: RegisterResponse }> {
     const daemonFn = this.deps.ensureDaemonFn ?? ensureDaemon;
     const connectFn = this.deps.connectClientFn ?? MessengerSessionClient.connect;
     const connectOnce = async () => {
-      const info = await daemonFn({ homeDir });
+      const info = await daemonFn({ homeDir, projectCwd });
       return connectFn(info, {
         pid: process.pid,
         cwd: ctx.cwd,
@@ -146,7 +147,8 @@ export class MessengerController {
     this.abortedPaused = false;
     this.capWarned = false;
 
-    const homeDir = resolveMessengerHome(this.deps.homeDir);
+    const projectCwd = canonicalizeCwd(ctx.cwd);
+    const homeDir = resolveMessengerHome(projectCwd, this.deps.homeDir);
     const { handle, explicit } = resolveRequestedHandle({
       flagValue: this.pi.getFlag("messenger-agent"),
       branchEntries: ctx.sessionManager.getBranch(),
@@ -155,7 +157,7 @@ export class MessengerController {
     this.explicitHandle = explicit;
 
     try {
-      const { client, registration } = await this.connectWithRetry(homeDir, ctx, handle);
+      const { client, registration } = await this.connectWithRetry(homeDir, projectCwd, ctx, handle);
       this.applyRegistration(client, registration, ctx);
       this.startupNudgeTimer = setTimeout(() => {
         this.startupNudgeTimer = undefined;
@@ -238,8 +240,9 @@ export class MessengerController {
     const ctx = this.lastCtx;
     const previousHandle = this.client.handle;
     try {
-      const homeDir = resolveMessengerHome(this.deps.homeDir);
-      const { client, registration } = await this.connectWithRetry(homeDir, ctx, previousHandle);
+      const projectCwd = canonicalizeCwd(ctx.cwd);
+      const homeDir = resolveMessengerHome(projectCwd, this.deps.homeDir);
+      const { client, registration } = await this.connectWithRetry(homeDir, projectCwd, ctx, previousHandle);
       this.applyRegistration(client, registration, ctx);
     } catch {
       this.client = undefined;

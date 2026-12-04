@@ -35,6 +35,7 @@ describe("ensureDaemon launcher", () => {
     let spawned = 0;
     const info = await ensureDaemon({
       homeDir: home,
+      projectCwd: home,
       isPidAlive: (pid) => pid === 99999,
       probeHealth: async (d) => d.token === "secret-token",
       spawnDaemon: () => {
@@ -52,6 +53,7 @@ describe("ensureDaemon launcher", () => {
     let spawned = 0;
     const info = await ensureDaemon({
       homeDir: home,
+      projectCwd: home,
       timeoutMs: 1_000,
       isPidAlive: (pid) => pid === process.pid || pid === 77777,
       probeHealth: async () => true,
@@ -89,6 +91,7 @@ describe("ensureDaemon launcher", () => {
       let spawned = 0;
       const info = await ensureDaemon({
         homeDir: home,
+        projectCwd: home,
         timeoutMs: 500,
         spawnDaemon: () => {
           spawned += 1;
@@ -115,6 +118,7 @@ describe("ensureDaemon launcher", () => {
     let spawned = 0;
     const deps = {
       homeDir: home,
+      projectCwd: home,
       timeoutMs: 1_500,
       isPidAlive: () => true,
       probeHealth: async () => true,
@@ -142,6 +146,7 @@ describe("ensureDaemon launcher", () => {
     await expect(
       ensureDaemon({
         homeDir: failHome,
+        projectCwd: failHome,
         timeoutMs: 200,
         now: () => {
           tick += 100;
@@ -168,6 +173,7 @@ describe("ensureDaemon launcher", () => {
     await expect(
       ensureDaemon({
         homeDir: home,
+        projectCwd: home,
         timeoutMs: 150,
         isPidAlive: (pid) => pid === 55555,
         probeHealth: async () => false,
@@ -182,5 +188,62 @@ describe("ensureDaemon launcher", () => {
       }),
     ).rejects.toThrow(/Timed out waiting for messenger daemon startup/);
     expect(spawned).toBe(0);
+  });
+
+  test("two state directories take independent locks and spawn with their own project cwd", async () => {
+    const homeA = makeDir();
+    const homeB = makeDir();
+    const projectA = makeDir();
+    const projectB = makeDir();
+    const calls: { entry: string; home: string; project: string }[] = [];
+
+    const [infoA, infoB] = await Promise.all([
+      ensureDaemon({
+        homeDir: homeA,
+        projectCwd: projectA,
+        timeoutMs: 1_000,
+        isPidAlive: () => true,
+        probeHealth: async () => true,
+        spawnDaemon: (entry, home, project) => {
+          calls.push({ entry, home, project });
+          setTimeout(() => {
+            writeDaemonInfoAtomic(home, {
+              pid: process.pid,
+              port: home === homeA ? 47777 : 48888,
+              token: home === homeA ? "token-a" : "token-b",
+              startedAt: Date.now(),
+              version: "0.1.0",
+            });
+          }, 20);
+        },
+        sleep: async (ms) => new Promise<void>((r) => setTimeout(r, ms)),
+      }),
+      ensureDaemon({
+        homeDir: homeB,
+        projectCwd: projectB,
+        timeoutMs: 1_000,
+        isPidAlive: () => true,
+        probeHealth: async () => true,
+        spawnDaemon: (entry, home, project) => {
+          calls.push({ entry, home, project });
+          setTimeout(() => {
+            writeDaemonInfoAtomic(home, {
+              pid: process.pid,
+              port: home === homeA ? 47777 : 48888,
+              token: home === homeA ? "token-a" : "token-b",
+              startedAt: Date.now(),
+              version: "0.1.0",
+            });
+          }, 20);
+        },
+        sleep: async (ms) => new Promise<void>((r) => setTimeout(r, ms)),
+      }),
+    ]);
+
+    expect(infoA.port).toBe(47777);
+    expect(infoB.port).toBe(48888);
+    expect(calls).toHaveLength(2);
+    expect(calls.find((c) => c.home === homeA)?.project).toBe(projectA);
+    expect(calls.find((c) => c.home === homeB)?.project).toBe(projectB);
   });
 });

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ToolRenderers } from "@earendil-works/pi-coding-agent";
@@ -28,6 +28,7 @@ describe("MessengerController hooks and guardrails", () => {
     const project = makeDir("hooks-proj-");
     const daemon = await startMessengerDaemon({
       homeDir: home,
+      projectCwd: project,
       graceMs: 5_000,
       sweepIntervalMs: 0,
       isPidAlive: () => true,
@@ -157,6 +158,7 @@ describe("MessengerController hooks and guardrails", () => {
     const project = makeDir("hooks-idle-proj-");
     const daemon = await startMessengerDaemon({
       homeDir: home,
+      projectCwd: project,
       graceMs: 5_000,
       sweepIntervalMs: 0,
       isPidAlive: () => true,
@@ -292,5 +294,91 @@ describe("TUI renderers", () => {
       { keyHint: () => "Ctrl+O" } as never,
     );
     expect(comp?.render(100).join("\n")).toContain("@frontend -> #ui-offset: Fixed padding");
+  });
+});
+
+describe("MessengerController default state directory", () => {
+  test("resolves to <cwd>/.pi/messenger without an injected homeDir", async () => {
+    const project = makeDir("hooks-default-proj-");
+    const seen: { homeDir?: string; projectCwd?: string } = {};
+    const fakePi = {
+      getFlag: () => undefined,
+      getSessionName: () => undefined,
+      registerMcpServer() {},
+      unregisterMcpServer() {},
+      sendMessage() {},
+    } as unknown as ExtensionAPI;
+    const fakeCtx = {
+      cwd: project,
+      hasUI: false,
+      mode: "print",
+      isIdle: () => true,
+      sessionManager: { getBranch: () => [] },
+      ui: { notify() {}, setStatus() {} },
+    } as unknown as ExtensionContext;
+
+    const controller = new MessengerController(fakePi, {
+      ensureDaemonFn: async (deps) => {
+        seen.homeDir = deps.homeDir;
+        seen.projectCwd = deps.projectCwd;
+        return {
+          pid: process.pid,
+          port: 49999,
+          token: "default-dir-token",
+          startedAt: Date.now(),
+          version: "0.1.0",
+        };
+      },
+      connectClientFn: (async (_info: unknown, opts: { requestedHandle?: string }) => ({
+        client: {
+          handle: opts.requestedHandle ?? "session-abc123",
+          info: { port: 49999, token: "default-dir-token" },
+          sessionId: "sid-default",
+          close: async () => {},
+        },
+        registration: {
+          sessionId: "sid-default",
+          handle: opts.requestedHandle ?? "session-abc123",
+          projectKey: "x".repeat(32),
+          canonicalCwd: project,
+          conflict: false,
+          onlinePeers: 1,
+          unreadTotal: 0,
+        },
+      })) as never,
+    });
+
+    await controller.onSessionStart(fakeCtx);
+    const { canonicalizeCwd } = await import("../src/project.ts");
+    const canonical = canonicalizeCwd(project);
+    expect(seen.projectCwd).toBe(canonical);
+    expect(seen.homeDir).toBe(join(canonical, ".pi", "messenger"));
+    await controller.onSessionShutdown(fakeCtx);
+  });
+
+  test("loading the extension without starting a session creates no state directory", async () => {
+    const project = makeDir("hooks-nosession-proj-");
+    const { default: messengerExtension } = await import("../src/index.ts");
+    const handlers: Record<string, unknown> = {};
+    const fakePi = {
+      registerFlag() {},
+      registerCommand() {},
+      registerMessageRenderer() {},
+      registerToolRenderer() {},
+      registerMcpServer() {},
+      unregisterMcpServer() {},
+      appendEntry() {},
+      sendMessage() {},
+      getFlag: () => undefined,
+      getSessionName: () => undefined,
+      on(event: string, handler: unknown) {
+        handlers[event] = handler;
+      },
+      events: { on() {} },
+    } as unknown as ExtensionAPI;
+    messengerExtension(fakePi);
+    expect(handlers["session_start"]).toBeDefined();
+    expect(existsSync(join(project, ".pi", "messenger"))).toBe(false);
+    expect(existsSync(join(project, ".pi"))).toBe(false);
   });
 });

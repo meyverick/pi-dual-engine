@@ -1,12 +1,14 @@
 import { startMessengerDaemon } from "./daemon/server.ts";
-import { resolveMessengerHome } from "./project.ts";
+import { canonicalizeCwd, resolveMessengerHome } from "./project.ts";
 
 export async function main(): Promise<void> {
-  const homeDir = resolveMessengerHome(process.argv[2]);
+  const projectCwd = canonicalizeCwd(process.argv[3] ?? process.cwd());
+  const homeDir = resolveMessengerHome(projectCwd, process.argv[2]);
   const idleGraceMs = Number(process.env.PI_MESSENGER_GRACE_MS ?? 5_000);
 
   const daemon = await startMessengerDaemon({
     homeDir,
+    projectCwd,
     graceMs: idleGraceMs,
     onShutdown: () => {
       process.exit(0);

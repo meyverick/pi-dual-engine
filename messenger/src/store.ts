@@ -1,6 +1,6 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { normalizeSlug } from "./project.ts";
+import { ensureStateDir, normalizeSlug } from "./project.ts";
 import type {
   PendingNudgeItem,
   ThreadCursor,
@@ -53,11 +53,11 @@ export class MessengerStore {
 
   constructor(homeDir: string) {
     this.homeDir = homeDir;
-    mkdirSync(join(this.homeDir, "projects"), { recursive: true });
+    ensureStateDir(this.homeDir);
   }
 
-  private projectDir(projectKey: string): string {
-    return join(this.homeDir, "projects", projectKey);
+  private projectDir(_projectKey: string): string {
+    return this.homeDir;
   }
 
   private threadsJsonPath(projectKey: string): string {

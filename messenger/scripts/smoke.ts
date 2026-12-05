@@ -8,7 +8,7 @@
  * 4. Asserts per-project `.pi/messenger/` state (daemon.json + self-ignoring .gitignore), zero mcp.json mutation,
  *    read-only .agents/qa/AGENTS.md, untouched project root .gitignore, and clean daemon exit per project.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -278,9 +278,37 @@ async function main(): Promise<number> {
     console.error("smoke: project-a .pi/messenger/.gitignore is not self-ignoring");
     return 1;
   }
-  if (readFileSync(join(stateA, "threads.json"), "utf8").includes("project-b")) {
-    console.error("smoke: projectA state leaked projectB data");
+  const teamThreadFiles = (stateDir: string): string[] => {
+    let names: string[] = [];
+    try {
+      names = readdirSync(stateDir);
+    } catch {
+      return [];
+    }
+    return names.filter((entry) => {
+      if (entry === "threads") return false;
+      try {
+        return readdirSync(join(stateDir, entry)).includes("threads.json");
+      } catch {
+        return false;
+      }
+    }).map((entry) => join(stateDir, entry, "threads.json"));
+  };
+  // Threads live in per-team folders, never in a flat threads.json.
+  if (existsSync(join(stateA, "threads.json"))) {
+    console.error("smoke: projectA still has a flat threads.json instead of per-team storage");
     return 1;
+  }
+  const teamFilesA = teamThreadFiles(stateA);
+  if (teamFilesA.length === 0) {
+    console.error("smoke: projectA has no per-team threads.json");
+    return 1;
+  }
+  for (const file of teamFilesA) {
+    if (!readFileSync(file, "utf8").includes("ui-offset")) {
+      console.error("smoke: projectA team threads file is missing the created thread");
+      return 1;
+    }
   }
 
   // Run third session in projectB to verify isolation

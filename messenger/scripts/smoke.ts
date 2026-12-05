@@ -8,7 +8,15 @@
  * 4. Asserts per-project `.pi/messenger/` state (daemon.json + self-ignoring .gitignore), zero mcp.json mutation,
  *    read-only .agents/qa/AGENTS.md, untouched project root .gitignore, and clean daemon exit per project.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -285,14 +293,16 @@ async function main(): Promise<number> {
     } catch {
       return [];
     }
-    return names.filter((entry) => {
-      if (entry === "threads") return false;
-      try {
-        return readdirSync(join(stateDir, entry)).includes("threads.json");
-      } catch {
-        return false;
-      }
-    }).map((entry) => join(stateDir, entry, "threads.json"));
+    return names
+      .filter((entry) => {
+        if (entry === "threads") return false;
+        try {
+          return readdirSync(join(stateDir, entry)).includes("threads.json");
+        } catch {
+          return false;
+        }
+      })
+      .map((entry) => join(stateDir, entry, "threads.json"));
   };
   // Threads live in per-team folders, never in a flat threads.json.
   if (existsSync(join(stateA, "threads.json"))) {

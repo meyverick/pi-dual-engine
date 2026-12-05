@@ -19,7 +19,7 @@ function unknownRecipients(
   session: LiveSession,
 ): string[] {
   const known = new Set(
-    registry.listProjectAgents(session.projectKey, session.canonicalCwd).map((a) => a.handle),
+    registry.listProjectAgents(session.projectKey, session.canonicalCwd, session.teamId).map((a) => a.handle),
   );
   return requested.filter((handle) => !known.has(handle));
 }
@@ -76,7 +76,7 @@ export function createMessengerMcpServer(
     async () => {
       try {
         const session = requireSession();
-        const agents = registry.listProjectAgents(session.projectKey, session.canonicalCwd);
+        const agents = registry.listProjectAgents(session.projectKey, session.canonicalCwd, session.teamId);
         const lines = agents.map(
           (a) => `@${a.handle} (${a.status}, ${a.source})${a.handle === session.handle ? " [you]" : ""}`,
         );
@@ -109,14 +109,14 @@ export function createMessengerMcpServer(
     async ({ unread_only, include_resolved }) => {
       try {
         const session = requireSession();
-        const threads = await store.listThreads(session.projectKey, session.canonicalCwd, session.handle, {
+        const threads = await store.listThreads(session.teamId, session.canonicalCwd, session.handle, {
           unreadOnly: unread_only,
           includeResolved: include_resolved,
         });
-        const lines = threads.map(
-          (t) =>
-            `#${t.slug} [${t.status}] (${t.unreadCount} unread) participants: ${t.participants.map((p) => `@${p}`).join(", ")}`,
-        );
+        const lines = threads.map((t) => {
+          const ref = t.home === session.teamId ? t.slug : `${t.slug}@${t.home.slice(0, 8)}`;
+          return `#${ref} [${t.status}] (${t.unreadCount} unread) participants: ${t.participants.map((p) => `@${p}`).join(", ")}`;
+        });
         return {
           content: [{ type: "text", text: lines.length > 0 ? lines.join("\n") : "No matching threads." }],
           structuredContent: { threads },
@@ -152,7 +152,7 @@ export function createMessengerMcpServer(
           );
         }
         const { thread, message } = await store.createThread(
-          session.projectKey,
+          session.teamId,
           session.canonicalCwd,
           session.handle,
           { topic, participants, body },
@@ -163,6 +163,7 @@ export function createMessengerMcpServer(
           session.handle,
           message.id,
           thread.participants,
+          thread.home,
         );
         return {
           content: [
@@ -195,7 +196,7 @@ export function createMessengerMcpServer(
         const session = requireSession();
         const slug = thread.replace(/^#/, "");
         const result = await store.sendMessage(
-          session.projectKey,
+          session.teamId,
           session.canonicalCwd,
           session.handle,
           slug,
@@ -207,6 +208,7 @@ export function createMessengerMcpServer(
           session.handle,
           result.message.id,
           result.thread.participants,
+          result.thread.home,
         );
         return {
           content: [{ type: "text", text: `Sent #${result.message.id} to #${result.thread.slug}.` }],
@@ -239,7 +241,7 @@ export function createMessengerMcpServer(
       try {
         const session = requireSession();
         const slug = thread.replace(/^#/, "");
-        const res = await store.readThread(session.projectKey, session.canonicalCwd, session.handle, slug, {
+        const res = await store.readThread(session.teamId, session.canonicalCwd, session.handle, slug, {
           afterId: after_id,
           limit,
         });
@@ -289,7 +291,7 @@ export function createMessengerMcpServer(
           );
         }
         const res = await store.addParticipants(
-          session.projectKey,
+          session.teamId,
           session.canonicalCwd,
           session.handle,
           slug,
@@ -330,12 +332,7 @@ export function createMessengerMcpServer(
       try {
         const session = requireSession();
         const slug = thread.replace(/^#/, "");
-        const updated = await store.resolveThread(
-          session.projectKey,
-          session.canonicalCwd,
-          session.handle,
-          slug,
-        );
+        const updated = await store.resolveThread(session.teamId, session.canonicalCwd, session.handle, slug);
         return {
           content: [{ type: "text", text: `Marked #${updated.slug} as resolved.` }],
           structuredContent: { thread: updated.slug, status: updated.status },

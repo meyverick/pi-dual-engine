@@ -38,15 +38,20 @@ export default function messengerExtension(pi: ExtensionAPI): void {
     controller.onAgentSettled(event.aborted, ctx);
   });
 
-  pi.on("session_info_changed", async (event, ctx) => {
-    await controller.onSessionNameChanged(event.name, ctx);
-  });
-
   pi.events.on("agent:identity", (payload) => {
     const handle = (payload as { handle?: unknown } | undefined)?.handle;
     if (typeof handle === "string") {
       void controller.onExternalIdentity(handle);
     }
+  });
+
+  pi.events.on("messenger:member-add", (payload) => {
+    controller.handleMemberAdd(
+      payload as {
+        readonly members: readonly { readonly handle: string; readonly sessionId: string }[];
+        done?: Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }>;
+      },
+    );
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {

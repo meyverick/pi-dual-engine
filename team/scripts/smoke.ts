@@ -9,13 +9,23 @@
  *    diagnostics, and no body leakage.
  * 5. Loading pi-team alongside pi-messenger with `--agent backend` works with zero flag conflicts.
  */
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createLinkedSessionFile } from "../src/sessions.ts";
 
 const TEAM_PACKAGE_DIR = join(import.meta.dir, "..");
 const TEAM_BUILT = join(TEAM_PACKAGE_DIR, "dist", "index.js");
 const MESSENGER_BUILT = join(TEAM_PACKAGE_DIR, "..", "messenger", "dist", "index.js");
+const MESSENGER_DAEMON_MAIN = join(TEAM_PACKAGE_DIR, "..", "messenger", "src", "daemon-main.ts");
 
 const root = mkdtempSync(join(tmpdir(), "team-smoke-"));
 const agentDir = join(root, "agent");
@@ -67,7 +77,11 @@ writeFileSync(
 
 const capturedSystems: string[] = [];
 const capturedToolOutputs: string[] = [];
+const capturedContents: string[] = [];
 let driveMcpToolCalls = false;
+let leadRunActive = false;
+let childRunActive = false;
+let childReadsIssued = false;
 
 const server = Bun.serve({
   port: 0,
@@ -88,6 +102,9 @@ const server = Bun.serve({
     for (const msg of toolMsgs) {
       capturedToolOutputs.push(typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content));
     }
+    for (const m of messages) {
+      capturedContents.push(typeof m.content === "string" ? m.content : JSON.stringify(m.content));
+    }
 
     const chunk = (delta: Record<string, unknown>, finish: string | null) =>
       `data: ${JSON.stringify({
@@ -99,10 +116,87 @@ const server = Bun.serve({
       })}\n\n`;
 
     const shouldInvokeMcp = driveMcpToolCalls && toolMsgs.length === 0;
+    const shouldLeadCreate = leadRunActive && toolMsgs.length === 0;
+    const sawNudge = messages.some((m) =>
+      (typeof m.content === "string" ? m.content : JSON.stringify(m.content)).includes("[messenger]"),
+    );
+    const shouldChildList = childRunActive && sawNudge && toolMsgs.length === 0;
+    const shouldChildRead = childRunActive && toolMsgs.length > 0 && !childReadsIssued;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         const encoder = new TextEncoder();
-        if (shouldInvokeMcp) {
+        if (shouldLeadCreate) {
+          controller.enqueue(
+            encoder.encode(
+              chunk(
+                {
+                  role: "assistant",
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "call_lead_create",
+                      type: "function",
+                      function: {
+                        name: "mcp__messenger__create_thread",
+                        arguments: JSON.stringify({
+                          topic: "lead-briefing",
+                          participants: ["backend"],
+                          body: "Briefing for backend",
+                        }),
+                      },
+                    },
+                  ],
+                },
+                null,
+              ),
+            ),
+          );
+          controller.enqueue(encoder.encode(chunk({}, "tool_calls")));
+        } else if (shouldChildList) {
+          controller.enqueue(
+            encoder.encode(
+              chunk(
+                {
+                  role: "assistant",
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "call_child_list",
+                      type: "function",
+                      function: { name: "mcp__messenger__list_agents", arguments: "{}" },
+                    },
+                  ],
+                },
+                null,
+              ),
+            ),
+          );
+          controller.enqueue(encoder.encode(chunk({}, "tool_calls")));
+        } else if (shouldChildRead) {
+          childReadsIssued = true;
+          controller.enqueue(
+            encoder.encode(
+              chunk(
+                {
+                  role: "assistant",
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "call_child_read",
+                      type: "function",
+                      function: {
+                        name: "mcp__messenger__read_thread",
+                        arguments: JSON.stringify({ thread: "lead-briefing", limit: 5 }),
+                      },
+                    },
+                  ],
+                },
+                null,
+              ),
+            ),
+          );
+          controller.enqueue(encoder.encode(chunk({}, "tool_calls")));
+        } else if (shouldInvokeMcp) {
           controller.enqueue(
             encoder.encode(
               chunk(
@@ -167,7 +261,21 @@ function writeModels(port: number): void {
   );
 }
 
-async function runPi(extraArgs: readonly string[], extensions: readonly string[], withMcp = false) {
+function runPi(extraArgs: readonly string[], extensions: readonly string[], withMcp = false) {
+  return runPiSession(extraArgs, extensions, { withMcp });
+}
+
+function sessionPersistenceArgs(sessionDir: string | undefined, resuming: boolean): string[] {
+  if (sessionDir) return ["--session-dir", sessionDir];
+  if (resuming) return [];
+  return ["--no-session"];
+}
+
+async function runPiSession(
+  extraArgs: readonly string[],
+  extensions: readonly string[],
+  options: { sessionDir?: string; withMcp?: boolean } = {},
+) {
   const cmd = [
     "pi",
     "--print",
@@ -177,8 +285,8 @@ async function runPi(extraArgs: readonly string[], extensions: readonly string[]
     "--model",
     "stub-model",
     ...extensions.flatMap((ext) => ["--extension", ext]),
-    "--no-session",
-    ...(withMcp ? [] : ["--no-mcp"]),
+    ...sessionPersistenceArgs(options.sessionDir, extraArgs.includes("--session")),
+    ...(options.withMcp ? [] : ["--no-mcp"]),
     "--approve",
     ...extraArgs,
   ];
@@ -328,8 +436,159 @@ async function main(): Promise<number> {
     await new Promise((r) => setTimeout(r, 400));
   }
 
+  // 7. A lead session spawns a linked teammate child that resumes into the lead's team.
+  const sessionDir = join(root, "sessions");
+  mkdirSync(sessionDir, { recursive: true });
+  leadRunActive = true;
+  const lead = await runPiSession(["--agent", "frontend"], [TEAM_BUILT, MESSENGER_BUILT], {
+    sessionDir,
+    withMcp: true,
+  });
+  leadRunActive = false;
+  if (lead.code !== 0) {
+    console.error(`smoke: lead session exited ${lead.code}\n${lead.stderr.slice(-1500)}`);
+    return 1;
+  }
+  const leadFiles = readdirSync(sessionDir).filter((f) => f.endsWith(".jsonl"));
+  if (leadFiles.length !== 1 || !leadFiles[0]) {
+    console.error(`smoke: expected exactly one lead session file, found: ${leadFiles.join(", ")}`);
+    return 1;
+  }
+  const leadFile = join(sessionDir, leadFiles[0] as string);
+  const leadHeader = JSON.parse(readFileSync(leadFile, "utf8").split("\n")[0] ?? "{}") as {
+    id?: string;
+    cwd?: string;
+  };
+  if (typeof leadHeader.id !== "string" || !leadHeader.id) {
+    console.error("smoke: lead session file has no Pi session id");
+    return 1;
+  }
+  const leadId: string = leadHeader.id;
+
+  // Let the lead's daemon exit so the manually started daemon below owns the state dir.
+  await new Promise((r) => setTimeout(r, 600));
+
+  const manualDaemon = Bun.spawn([process.execPath, MESSENGER_DAEMON_MAIN, messengerHome, project], {
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  try {
+    let daemonInfo: { pid?: number; port?: number; token?: string } | undefined;
+    const daemonDeadline = Date.now() + 10_000;
+    while (Date.now() < daemonDeadline) {
+      await new Promise((r) => setTimeout(r, 100));
+      try {
+        daemonInfo = JSON.parse(readFileSync(join(messengerHome, "daemon.json"), "utf8"));
+      } catch {
+        continue;
+      }
+      if (daemonInfo?.pid === manualDaemon.pid) {
+        const health = await fetch(`http://127.0.0.1:${daemonInfo.port}/health`, {
+          headers: { Authorization: `Bearer ${daemonInfo.token}` },
+        }).catch(() => undefined);
+        if (health?.ok) break;
+      }
+      daemonInfo = undefined;
+    }
+    if (!daemonInfo?.port || !daemonInfo.token) {
+      console.error("smoke: manually started messenger daemon never became healthy");
+      return 1;
+    }
+    const mbase = `http://127.0.0.1:${daemonInfo.port}`;
+    const mheaders = {
+      Authorization: `Bearer ${daemonInfo.token}`,
+      "Content-Type": "application/json",
+    };
+    const registerSession = async (handle: string, piSessionId: string) =>
+      (await (
+        await fetch(`${mbase}/api/sessions`, {
+          method: "POST",
+          headers: mheaders,
+          body: JSON.stringify({ pid: process.pid, cwd: project, requestedHandle: handle, piSessionId }),
+        })
+      ).json()) as { sessionId: string; handle: string; teamId: string };
+
+    // Re-register the lead session so it is live while the child is bound and resumed.
+    const leadReg = await registerSession("frontend", leadId);
+    if (!leadReg.sessionId) {
+      console.error("smoke: lead session failed to register with the manual daemon");
+      return 1;
+    }
+    const leadTeam: string = leadReg.teamId;
+
+    // Create the child session file and bind it into the lead's team before it ever starts.
+    const created = createLinkedSessionFile({
+      cwd: project,
+      sessionDir,
+      parentSessionFile: leadFile,
+      slug: "backend",
+    });
+    const bindResp = await fetch(
+      `${mbase}/api/sessions/${encodeURIComponent(leadReg.sessionId)}/team/members`,
+      {
+        method: "POST",
+        headers: mheaders,
+        body: JSON.stringify({ members: [{ handle: "backend", sessionId: created.sessionId }] }),
+      },
+    );
+    if (!bindResp.ok) {
+      console.error(`smoke: binding the child failed: ${await bindResp.text()}`);
+      return 1;
+    }
+    const teamsState = JSON.parse(readFileSync(join(messengerHome, "teams.json"), "utf8")) as {
+      teams: Record<string, { members: { handle: string; sessionId: string }[] }>;
+    };
+    const childTeam = Object.entries(teamsState.teams).find(([, t]) =>
+      t.members.some((m) => m.sessionId === created.sessionId),
+    );
+    if (!childTeam || childTeam[0] !== leadTeam) {
+      console.error("smoke: child session is not listed in the lead's team before starting");
+      return 1;
+    }
+
+    // Resume the child: persona loads from the seeded entry, messenger claims @backend
+    // through the late-activation path, and the lead's thread is waiting as unread.
+    const childSysIdx = capturedSystems.length;
+    const childToolsIdx = capturedToolOutputs.length;
+    const childContentIdx = capturedContents.length;
+    childRunActive = true;
+    const child = await runPiSession(["--session", created.file], [TEAM_BUILT, MESSENGER_BUILT], {
+      withMcp: true,
+    });
+    childRunActive = false;
+    if (child.code !== 0) {
+      console.error(`smoke: child session exited ${child.code}\n${child.stderr.slice(-1500)}`);
+      return 1;
+    }
+    const childSystems = capturedSystems.slice(childSysIdx).join("\n");
+    if (!childSystems.includes("BACKEND_AGENT_SMOKE_RULE")) {
+      console.error("smoke: resumed child did not load the backend persona");
+      return 1;
+    }
+    const childTools = capturedToolOutputs.slice(childToolsIdx).join("\n");
+    if (!childTools.includes("@backend") || !childTools.includes("[you]")) {
+      console.error(`smoke: resumed child did not claim @backend:\n${childTools}`);
+      return 1;
+    }
+    if (!childTools.includes("@frontend (online")) {
+      console.error(`smoke: resumed child does not see @lead online:\n${childTools}`);
+      return 1;
+    }
+    const childContent = capturedContents.slice(childContentIdx).join("\n");
+    if (!childContent.includes("[messenger] New messages in #lead-briefing")) {
+      console.error("smoke: resumed child was not nudged about the lead's thread");
+      return 1;
+    }
+    if (!childTools.includes("Briefing for backend")) {
+      console.error("smoke: resumed child never read the lead's thread");
+      return 1;
+    }
+  } finally {
+    manualDaemon.kill();
+  }
+  await new Promise((r) => setTimeout(r, 900));
+
   console.log(
-    "smoke: ok (stacked stripped AGENTS.md, fail-fast validation, team MCP tools, bundled package skill, messenger co-load)",
+    "smoke: ok (stacked stripped AGENTS.md, fail-fast validation, team MCP tools, bundled package skill, messenger co-load, linked teammate child)",
   );
   return 0;
 }

@@ -32,7 +32,6 @@ describe("identity resolution and conflict-free flags", () => {
         flagValue: "FlagAgent",
         env: { PI_AGENT_SLUG: "env-agent" },
         argv: ["--agent", "argv-agent"],
-        sessionName: "session-name",
       }),
     ).toEqual({ handle: "flagagent", explicit: true });
 
@@ -40,7 +39,6 @@ describe("identity resolution and conflict-free flags", () => {
       resolveRequestedHandle({
         env: { PI_AGENT_SLUG: "env-agent" },
         argv: ["--agent", "argv-agent"],
-        sessionName: "session-name",
       }),
     ).toEqual({ handle: "env-agent", explicit: true });
 
@@ -48,7 +46,6 @@ describe("identity resolution and conflict-free flags", () => {
       resolveRequestedHandle({
         env: {},
         argv: ["--agent", "argv-agent"],
-        sessionName: "session-name",
       }),
     ).toEqual({ handle: "argv-agent", explicit: true });
 
@@ -66,16 +63,14 @@ describe("identity resolution and conflict-free flags", () => {
             data: { handle: "persisted-slug" },
           },
         ],
-        sessionName: "session-name",
       }),
     ).toEqual({ handle: "persisted-slug", explicit: true });
+  });
 
-    expect(
-      resolveRequestedHandle({
-        env: {},
-        argv: [],
-        sessionName: "My Reviewer",
-      }),
-    ).toEqual({ handle: "my-reviewer", explicit: false });
+  test("session name alone yields no handle", () => {
+    expect(resolveRequestedHandle({ env: {}, argv: [] })).toEqual({
+      handle: undefined,
+      explicit: false,
+    });
   });
 });

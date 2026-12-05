@@ -61,7 +61,7 @@ describe("MessengerController hooks and guardrails", () => {
         hasUI: true,
         mode: "tui",
         isIdle: () => idle,
-        sessionManager: { getBranch: () => [] },
+        sessionManager: { getBranch: () => [], getSessionId: () => "ctx-pi-1" },
         ui: {
           notify(message: string, type?: string) {
             notices.push({ message, type });
@@ -186,7 +186,7 @@ describe("MessengerController hooks and guardrails", () => {
         hasUI: false,
         mode: "print",
         isIdle: () => true,
-        sessionManager: { getBranch: () => [] },
+        sessionManager: { getBranch: () => [], getSessionId: () => "ctx-pi-2" },
         ui: {
           notify() {
             throw new Error("should not call ui.notify when hasUI is false");
@@ -254,7 +254,13 @@ describe("MessengerController hooks and guardrails", () => {
 describe("TUI renderers", () => {
   test("renders nudge text and overrides mcp__messenger__* tool rendering cleanly", () => {
     const text = formatNudgeText([
-      { thread: "ui-offset", unreadCount: 2, senders: ["frontend"], latestMessageId: 4 },
+      {
+        thread: "ui-offset",
+        unreadCount: 2,
+        senders: ["frontend"],
+        latestMessageId: 4,
+        ref: "ui-offset",
+      },
     ]);
     expect(text).toContain("#ui-offset");
     expect(text).toContain("@frontend");
@@ -302,7 +308,7 @@ describe("MessengerController default state directory", () => {
     const project = makeDir("hooks-default-proj-");
     const seen: { homeDir?: string; projectCwd?: string } = {};
     const fakePi = {
-      getFlag: () => undefined,
+      getFlag: () => "tester",
       getSessionName: () => undefined,
       registerMcpServer() {},
       unregisterMcpServer() {},
@@ -313,7 +319,7 @@ describe("MessengerController default state directory", () => {
       hasUI: false,
       mode: "print",
       isIdle: () => true,
-      sessionManager: { getBranch: () => [] },
+      sessionManager: { getBranch: () => [], getSessionId: () => "ctx-pi-3" },
       ui: { notify() {}, setStatus() {} },
     } as unknown as ExtensionContext;
 
@@ -380,5 +386,270 @@ describe("MessengerController default state directory", () => {
     expect(handlers["session_start"]).toBeDefined();
     expect(existsSync(join(project, ".pi", "messenger"))).toBe(false);
     expect(existsSync(join(project, ".pi"))).toBe(false);
+  });
+});
+
+describe("MessengerController member-add handshake", () => {
+  test("done is set synchronously and the batch reaches the daemon unchanged", async () => {
+    const home = makeDir("member-home-");
+    const project = makeDir("member-proj-");
+    const daemon = await startMessengerDaemon({
+      homeDir: home,
+      projectCwd: project,
+      graceMs: 5_000,
+      sweepIntervalMs: 0,
+      isPidAlive: () => true,
+    });
+    try {
+      const fakePi = {
+        getFlag: () => "lead",
+        getSessionName: () => undefined,
+        registerMcpServer() {},
+        unregisterMcpServer() {},
+        sendMessage() {},
+      } as unknown as ExtensionAPI;
+      const fakeCtx = {
+        cwd: project,
+        hasUI: false,
+        mode: "print",
+        isIdle: () => true,
+        sessionManager: { getBranch: () => [], getSessionId: () => "ctx-pi-member" },
+        ui: { notify() {}, setStatus() {} },
+      } as unknown as ExtensionContext;
+      const controller = new MessengerController(fakePi, {
+        homeDir: home,
+        ensureDaemonFn: async () => ({
+          pid: process.pid,
+          port: daemon.port,
+          token: daemon.token,
+          startedAt: Date.now(),
+          version: "0.1.0",
+        }),
+      });
+      await controller.onSessionStart(fakeCtx);
+      expect(controller.stateSnapshot.handle).toBe("lead");
+
+      const payload: {
+        readonly members: readonly { readonly handle: string; readonly sessionId: string }[];
+        done?: Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }>;
+      } = {
+        members: [
+          { handle: "backend", sessionId: "pi-member-back" },
+          { handle: "qa", sessionId: "pi-member-qa" },
+        ],
+      };
+      controller.handleMemberAdd(payload);
+      // Set synchronously: no await happened before this line.
+      expect(payload.done).toBeInstanceOf(Promise);
+      const result = await payload.done;
+      expect(result).toEqual(expect.objectContaining({ ok: true }));
+      const leadTeam = daemon.teams.teamOf("ctx-pi-member");
+      expect(leadTeam).toBeDefined();
+      expect(daemon.teams.teamOf("pi-member-back")).toBe(leadTeam);
+      expect(daemon.teams.teamOf("pi-member-qa")).toBe(leadTeam);
+      await controller.onSessionShutdown(fakeCtx);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test("inactive session rejects the bind without touching the daemon", async () => {
+    const home = makeDir("member-idle-home-");
+    const project = makeDir("member-idle-proj-");
+    const daemon = await startMessengerDaemon({
+      homeDir: home,
+      projectCwd: project,
+      graceMs: 5_000,
+      sweepIntervalMs: 0,
+      isPidAlive: () => true,
+    });
+    try {
+      const fakePi = {
+        getFlag: () => undefined,
+        getSessionName: () => undefined,
+        registerMcpServer() {},
+        unregisterMcpServer() {},
+        sendMessage() {},
+      } as unknown as ExtensionAPI;
+      const fakeCtx = {
+        cwd: project,
+        hasUI: true,
+        mode: "rpc",
+        isIdle: () => true,
+        sessionManager: { getBranch: () => [], getSessionId: () => "ctx-pi-idle" },
+        ui: { notify() {}, setStatus() {} },
+      } as unknown as ExtensionContext;
+      const controller = new MessengerController(fakePi, { homeDir: home });
+      await controller.onSessionStart(fakeCtx);
+      expect(controller.client).toBeUndefined();
+
+      const payload: {
+        readonly members: readonly { readonly handle: string; readonly sessionId: string }[];
+        done?: Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }>;
+      } = { members: [{ handle: "backend", sessionId: "pi-member-x" }] };
+      controller.handleMemberAdd(payload);
+      expect(payload.done).toBeInstanceOf(Promise);
+      const result = await payload.done;
+      expect(result?.ok).toBe(false);
+      if (result && !result.ok) {
+        expect(result.error).toMatch(/not active/i);
+      }
+      expect(daemon.teams.teamOf("pi-member-x")).toBeUndefined();
+      await controller.onSessionShutdown(fakeCtx);
+    } finally {
+      await daemon.close();
+    }
+  });
+});
+
+describe("MessengerController lone-wolf inert mode and late activation", () => {
+  function loneWolfSetup(project: string, daemon: { port: number; token: string }) {
+    const daemonCalls: unknown[] = [];
+    const notices: { message: string; type?: string }[] = [];
+    const mcpRegistrations: string[] = [];
+    const fakePi = {
+      getFlag: () => undefined,
+      getSessionName: () => undefined,
+      registerMcpServer(name: string) {
+        mcpRegistrations.push(name);
+      },
+      unregisterMcpServer() {},
+      sendMessage() {},
+    } as unknown as ExtensionAPI;
+    const fakeCtx = {
+      cwd: project,
+      hasUI: true,
+      mode: "rpc",
+      isIdle: () => true,
+      sessionManager: { getBranch: () => [], getSessionId: () => "ctx-pi-4" },
+      ui: {
+        notify(message: string, type?: string) {
+          notices.push({ message, type });
+        },
+        setStatus() {},
+      },
+    } as unknown as ExtensionContext;
+    const controller = new MessengerController(fakePi, {
+      ensureDaemonFn: async (deps) => {
+        daemonCalls.push(deps);
+        return {
+          pid: process.pid,
+          port: daemon.port,
+          token: daemon.token,
+          startedAt: Date.now(),
+          version: "0.1.0",
+        };
+      },
+    });
+    return { controller, fakeCtx, daemonCalls, notices, mcpRegistrations };
+  }
+
+  test("session without an identity starts nothing", async () => {
+    const home = makeDir("lone-home-");
+    const project = makeDir("lone-proj-");
+    const daemon = await startMessengerDaemon({
+      homeDir: home,
+      projectCwd: project,
+      graceMs: 5_000,
+      sweepIntervalMs: 0,
+      isPidAlive: () => true,
+    });
+    try {
+      const { controller, fakeCtx, daemonCalls, mcpRegistrations } = loneWolfSetup(project, daemon);
+      await controller.onSessionStart(fakeCtx);
+      expect(daemonCalls).toHaveLength(0);
+      expect(mcpRegistrations).toEqual([]);
+      expect(controller.client).toBeUndefined();
+      expect(controller.stateSnapshot.handle).toBeUndefined();
+      await controller.onSessionShutdown(fakeCtx);
+      expect(mcpRegistrations).toEqual([]);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test("agent:identity after start activates, and event before start is honored", async () => {
+    const home = makeDir("late-home-");
+    const project = makeDir("late-proj-");
+    const daemon = await startMessengerDaemon({
+      homeDir: home,
+      projectCwd: project,
+      graceMs: 5_000,
+      sweepIntervalMs: 0,
+      isPidAlive: () => true,
+    });
+    try {
+      // Event after start activates the lone wolf.
+      const first = loneWolfSetup(project, daemon);
+      await first.controller.onSessionStart(first.fakeCtx);
+      expect(first.controller.client).toBeUndefined();
+      await first.controller.onExternalIdentity("backend");
+      expect(first.controller.stateSnapshot.handle).toBe("backend");
+      expect(first.mcpRegistrations).toEqual(["messenger"]);
+      await first.controller.onSessionShutdown(first.fakeCtx);
+
+      // Event before start is remembered and applied at startup.
+      const second = loneWolfSetup(project, daemon);
+      await second.controller.onExternalIdentity("latent");
+      expect(second.controller.client).toBeUndefined();
+      await second.controller.onSessionStart(second.fakeCtx);
+      expect(second.controller.stateSnapshot.handle).toBe("latent");
+      expect(second.mcpRegistrations).toEqual(["messenger"]);
+      await second.controller.onSessionShutdown(second.fakeCtx);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test("duplicate claim warns exactly once with no retry", async () => {
+    const home = makeDir("dup-home-");
+    const project = makeDir("dup-proj-");
+    const daemon = await startMessengerDaemon({
+      homeDir: home,
+      projectCwd: project,
+      graceMs: 5_000,
+      sweepIntervalMs: 0,
+      isPidAlive: () => true,
+    });
+    try {
+      const ownerPi = {
+        getFlag: () => "taken",
+        getSessionName: () => undefined,
+        registerMcpServer() {},
+        unregisterMcpServer() {},
+        sendMessage() {},
+      } as unknown as ExtensionAPI;
+      const ownerCtx = {
+        cwd: project,
+        hasUI: false,
+        mode: "print",
+        isIdle: () => true,
+        sessionManager: { getBranch: () => [], getSessionId: () => "ctx-pi-5" },
+        ui: { notify() {}, setStatus() {} },
+      } as unknown as ExtensionContext;
+      const owner = new MessengerController(ownerPi, {
+        homeDir: home,
+        ensureDaemonFn: async () => ({
+          pid: process.pid,
+          port: daemon.port,
+          token: daemon.token,
+          startedAt: Date.now(),
+          version: "0.1.0",
+        }),
+      });
+      await owner.onSessionStart(ownerCtx);
+      expect(owner.stateSnapshot.handle).toBe("taken");
+
+      const { controller, fakeCtx, notices } = loneWolfSetup(project, daemon);
+      await controller.onSessionStart(fakeCtx);
+      await controller.onExternalIdentity("taken");
+      await controller.onExternalIdentity("taken");
+      expect(notices.filter((n) => n.type === "warning")).toHaveLength(1);
+      expect(controller.client).toBeUndefined();
+      await controller.onSessionShutdown(fakeCtx);
+      await owner.onSessionShutdown(ownerCtx);
+    } finally {
+      await daemon.close();
+    }
   });
 });

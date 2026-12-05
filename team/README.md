@@ -1,39 +1,18 @@
+> *Architected and directed by Human Intelligence, **implemented by AI**.*
+
 # pi-team
 
 Minimal project-local agent persona loader and read-only team discovery MCP server for Pi. Launches Pi as a specific agent (`pi --agent <slug>`) using `./.agents/<slug>/AGENTS.md` and `./.agents/<slug>/skills/`, layered on top of your global `~/.pi/agent/AGENTS.md` and workspace `./AGENTS.md`.
 
 ## Installation & Usage
 
-Load `pi-team` as a Pi package (loads both the extension and the bundled `team-member-creation` skill):
-
-```bash
-pi -e /path/to/modules/team --agent backend
-```
-
-Or add `/path/to/modules/team` to your Pi `settings.json` `"packages"`. To load only the extension file without bundled skills, pass `-e /path/to/modules/team/dist/index.js`.
+Load `pi-team` as a Pi package with the -e flag pointing at modules/team (loads both the extension and the bundled `team-member-creation` skill), adding `--agent <slug>` to launch as a specific agent. Or add the package path to your Pi `settings.json` `"packages"` list. To load only the extension file without bundled skills, point -e at modules/team/dist/index.js instead.
 
 ## Project Layout & Required Frontmatter
 
-```text
-.agents/
-└── backend/
-    ├── AGENTS.md        # Required: YAML frontmatter (name, description) + agent prompt body
-    └── skills/          # Optional: agent-specific skills (loaded when project is trusted)
-        └── db-migrate/
-            └── SKILL.md
-```
+Each agent lives in its own `./.agents/<slug>/` directory containing a required `AGENTS.md` file (YAML frontmatter with `name` and `description`, followed by the agent prompt body) and an optional `skills/` directory holding agent-specific skills that load when the project is trusted.
 
-Every `./.agents/<slug>/AGENTS.md` **must** begin with valid YAML frontmatter matching Pi's `SKILL.md` rules:
-
-```markdown
----
-name: backend-api
-description: Owns REST APIs, database migrations, and service auth.
----
-
-# Backend Instructions
-...
-```
+Every `./.agents/<slug>/AGENTS.md` **must** begin with valid YAML frontmatter matching Pi's `SKILL.md` rules: a `name` field and a `description` field, followed by the prompt body.
 
 - `name` (required): max 64 characters, lowercase `a-z`, `0-9`, and single interior hyphens (`-`) only, no XML tags.
 - `description` (required, exposed as `role`): non-empty after trimming, max 1,024 characters, no XML tags.
@@ -51,18 +30,7 @@ Exposed tools:
 
 ### Standalone Usage (External MCP Clients)
 
-Any MCP-capable client (Claude Code, Codex, Cursor, etc.) can run the bundled stdio server directly:
-
-```json
-{
-  "mcpServers": {
-    "team": {
-      "command": "node",
-      "args": ["/path/to/modules/team/dist/mcp.js", "/path/to/your/project"]
-    }
-  }
-}
-```
+Any MCP-capable client (Claude Code, Codex, Cursor, etc.) can run the bundled stdio server directly with node against modules/team/dist/mcp.js, passing the project directory as the argument.
 
 Optionally pass `--self <slug>` after `<project-dir>` to mark one agent with `is_self: true`.
 
@@ -79,5 +47,10 @@ See [examples/delivery-team/README.md](examples/delivery-team/README.md) for a c
 - `/agent` — Show active persona and available project agents.
 - `/agent <slug>` — Validate and switch persona (persists to session and triggers `/reload` so skills and `--self` update).
 - `/agent off` — Clear the active persona and reload back to default Pi.
+- `/agent add <slug> [<slug> ...]` — Create unstarted teammate sessions linked to the current session's team. Each child starts later with `pi --session <file>` exactly as `pi --agent <slug>` would (the `add` word itself is reserved and never treated as a persona here).
+
+Spawning teammates requires an active agent and a persisted session (no `--no-session`). Every slug is validated before anything is created; on any failure nothing is left behind. When pi-messenger is co-loaded, each child is bound into the current session's team before the command returns, so a resumed child lands directly in the team with its unread messages waiting. Without messenger the children are persona-only.
+
+**BREAKING:** `add` is now a reserved `/agent` subcommand; a persona literally named `add` can still be started with `pi --agent add` but cannot be switched to with `/agent add`.
 
 See [the module wiki](wiki/index.md) for stacking, validation, and MCP registration internals.

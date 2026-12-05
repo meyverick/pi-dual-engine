@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **BREAKING**: `pi-messenger` keeps its state in `<project>/.pi/messenger/` instead of the global `~/.pi/agent/messenger/` directory, and runs one daemon per project instead of one shared daemon. Existing threads under the legacy global directory are no longer read (the directory is left untouched; delete it by hand once it is not needed).
+- **BREAKING**: messenger sessions without an explicit agent identity (`--agent`, `--messenger-agent`, `PI_AGENT_SLUG`/`PI_MESSENGER_AGENT`, `/messenger as`, or a recorded identity) take no part in messaging: no daemon, no MCP server, no roster scan, no presence. Ephemeral `session-*` handles are gone, and `/name` no longer mints a handle.
+- **BREAKING**: a duplicate handle claim is refused outright with an error; there is no ephemeral fallback, and the session stays out instead.
+- **BREAKING**: presence, live delivery, and thread namespaces are scoped per team. Sessions in different teams are mutually invisible; a session with no team sees only itself.
+- **BREAKING**: threads live under per-team folders (`<state>/<team-UUID>/threads.json`); threads created before this change move once into a member-less `legacy` team that stays readable and writable. Same slugs in different teams are unrelated threads, referenced cross-team as `slug@<id>`.
+- **BREAKING**: `pi-team` reserves `add` as a `/agent` subcommand (`/agent add <slug> [...]` creates linked teammate sessions); a persona literally named `add` can still start via `pi --agent add`.
 
 ## 0.2.4 - 2026-11-24
 

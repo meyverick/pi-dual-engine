@@ -13,6 +13,7 @@ export type RegisterResponse = {
   readonly handle: string;
   readonly projectKey: string;
   readonly canonicalCwd: string;
+  readonly teamId: string;
   readonly conflict: boolean;
   readonly conflictHandle?: string;
   readonly onlinePeers: number;
@@ -22,6 +23,7 @@ export type RegisterResponse = {
 export type StatusSnapshot = {
   readonly self: string;
   readonly canonicalCwd: string;
+  readonly teamId: string;
   readonly agents: readonly AgentInfo[];
   readonly threads: readonly ThreadSummary[];
   readonly unreadTotal: number;
@@ -51,6 +53,7 @@ export class MessengerSessionClient {
   handle: string;
   readonly projectKey: string;
   readonly canonicalCwd: string;
+  readonly teamId: string;
   private readonly handlers: SessionClientHandlers;
   private sseAbort: AbortController | undefined;
   private closed = false;
@@ -61,6 +64,7 @@ export class MessengerSessionClient {
     this.handle = reg.handle;
     this.projectKey = reg.projectKey;
     this.canonicalCwd = reg.canonicalCwd;
+    this.teamId = reg.teamId;
     this.handlers = handlers;
   }
 
@@ -81,6 +85,7 @@ export class MessengerSessionClient {
       readonly pid: number;
       readonly cwd: string;
       readonly requestedHandle?: string;
+      readonly piSessionId: string;
       readonly handlers?: SessionClientHandlers;
     },
   ): Promise<{ readonly client: MessengerSessionClient; readonly registration: RegisterResponse }> {
@@ -94,6 +99,7 @@ export class MessengerSessionClient {
         pid: options.pid,
         cwd: options.cwd,
         requestedHandle: options.requestedHandle,
+        piSessionId: options.piSessionId,
       }),
     });
     if (!resp.ok) {
@@ -219,6 +225,29 @@ export class MessengerSessionClient {
     if (!resp.ok) {
       throw new Error(`ack-notified failed (HTTP ${resp.status})`);
     }
+  }
+
+  async addTeamMembers(
+    members: readonly { readonly handle: string; readonly sessionId: string }[],
+  ): Promise<
+    { readonly ok: true; readonly teamId: string } | { readonly ok: false; readonly error: string }
+  > {
+    const resp = await fetch(
+      `${this.baseUrl}/api/sessions/${encodeURIComponent(this.sessionId)}/team/members`,
+      {
+        method: "POST",
+        headers: this.authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ members }),
+      },
+    );
+    const body = (await resp.json().catch(() => undefined)) as
+      | { teamId?: string; error?: unknown }
+      | undefined;
+    if (!resp.ok) {
+      const detail = typeof body?.error === "string" && body.error ? body.error : `HTTP ${resp.status}`;
+      return { ok: false, error: detail };
+    }
+    return { ok: true, teamId: body?.teamId ?? this.teamId };
   }
 
   async getStatus(): Promise<StatusSnapshot> {

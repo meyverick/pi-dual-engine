@@ -8,7 +8,6 @@ export type IdentityResolutionInput = {
   readonly env?: Record<string, string | undefined>;
   readonly argv?: readonly string[];
   readonly branchEntries?: ReturnType<ExtensionContext["sessionManager"]["getBranch"]>;
-  readonly sessionName?: string;
 };
 
 /**
@@ -55,7 +54,6 @@ export function resolveRequestedHandle(input: IdentityResolutionInput): {
     { raw: env.PI_AGENT_SLUG ?? env.PI_MESSENGER_AGENT, explicit: true },
     { raw: parseAgentFromArgv(input.argv ?? process.argv), explicit: true },
     { raw: extractPersistedIdentity(input.branchEntries), explicit: true },
-    { raw: input.sessionName, explicit: false },
   ];
 
   for (const candidate of candidates) {

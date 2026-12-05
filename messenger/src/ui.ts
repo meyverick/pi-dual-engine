@@ -8,7 +8,7 @@ export function formatNudgeText(items: readonly PendingNudgeItem[]): string {
   const summary = items
     .map((item) => {
       const senders = item.senders.map((s) => `@${s}`).join(", ");
-      return `#${item.thread} (${item.unreadCount} unread from ${senders})`;
+      return `#${item.ref} (${item.unreadCount} unread from ${senders})`;
     })
     .join("; ");
   return `[messenger] New messages in ${summary}. Use read_thread to read and respond if needed.`;

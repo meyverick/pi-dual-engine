@@ -25,6 +25,7 @@ export type ThreadMetadata = {
   readonly updatedAt: string;
   readonly latestMessageId: number;
   readonly cursors: Record<string, ThreadCursor>;
+  readonly home: string;
 };
 
 export type ThreadMessage = {
@@ -42,6 +43,7 @@ export type ThreadSummary = {
   readonly updatedAt: string;
   readonly latestMessageId: number;
   readonly unreadCount: number;
+  readonly home: string;
 };
 
 export type PendingNudgeItem = {
@@ -49,6 +51,8 @@ export type PendingNudgeItem = {
   readonly unreadCount: number;
   readonly senders: readonly string[];
   readonly latestMessageId: number;
+  /** Display form: the bare slug in the caller's team, otherwise `slug@<id>`. */
+  readonly ref: string;
 };
 
 export type DaemonInfo = {

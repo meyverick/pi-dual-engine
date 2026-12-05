@@ -25,7 +25,8 @@ export class MessengerController {
 
   client: MessengerSessionClient | undefined;
   private lastCtx: ExtensionContext | undefined;
-  private explicitHandle = false;
+  private pendingExternalHandle: string | undefined;
+  private readonly refusedHandles = new Set<string>();
   private onlinePeers = 1;
   private unreadTotal = 0;
   private autonomousCount = 0;
@@ -123,6 +124,7 @@ export class MessengerController {
         pid: process.pid,
         cwd: ctx.cwd,
         requestedHandle,
+        piSessionId: ctx.sessionManager.getSessionId(),
         handlers: {
           onEvent: (event) => void this.handleSseEvent(event),
           onDisconnect: () => void this.handleDisconnect(),
@@ -147,25 +149,24 @@ export class MessengerController {
     this.abortedPaused = false;
     this.capWarned = false;
 
-    const projectCwd = canonicalizeCwd(ctx.cwd);
-    const homeDir = resolveMessengerHome(projectCwd, this.deps.homeDir);
-    const { handle, explicit } = resolveRequestedHandle({
+    const { handle } = resolveRequestedHandle({
       flagValue: this.pi.getFlag("messenger-agent"),
       branchEntries: ctx.sessionManager.getBranch(),
-      sessionName: this.pi.getSessionName(),
     });
-    this.explicitHandle = explicit;
+    const pending = this.pendingExternalHandle;
+    this.pendingExternalHandle = undefined;
+    const effectiveHandle = handle ?? pending;
+    if (!effectiveHandle) {
+      // Lone wolf: no agent identity, no messenger.
+      return;
+    }
 
     try {
-      const { client, registration } = await this.connectWithRetry(homeDir, projectCwd, ctx, handle);
+      const projectCwd = canonicalizeCwd(ctx.cwd);
+      const homeDir = resolveMessengerHome(projectCwd, this.deps.homeDir);
+      const { client, registration } = await this.connectWithRetry(homeDir, projectCwd, ctx, effectiveHandle);
       this.applyRegistration(client, registration, ctx);
-      this.startupNudgeTimer = setTimeout(() => {
-        this.startupNudgeTimer = undefined;
-        if (this.client && ctx.isIdle()) {
-          void this.triggerOfflineOrIdleNudge(ctx, "offline");
-        }
-      }, 50);
-      this.startupNudgeTimer.unref();
+      this.scheduleStartupNudge(ctx);
     } catch (error) {
       if (ctx.hasUI) {
         ctx.ui.notify(
@@ -323,46 +324,90 @@ export class MessengerController {
     }
   }
 
-  async renameHandle(
+  private scheduleStartupNudge(ctx: ExtensionContext): void {
+    this.startupNudgeTimer = setTimeout(() => {
+      this.startupNudgeTimer = undefined;
+      if (this.client && ctx.isIdle()) {
+        void this.triggerOfflineOrIdleNudge(ctx, "offline");
+      }
+    }, 50);
+    this.startupNudgeTimer.unref();
+  }
+
+  async activate(
     handle: string,
     ctx: ExtensionContext,
   ): Promise<
     { readonly ok: true; readonly handle: string } | { readonly ok: false; readonly error: string }
   > {
     this.lastCtx = ctx;
-    if (!this.client) {
-      return { ok: false, error: "Messenger is not connected in this session." };
-    }
-    const renamed = await this.client.rename(handle);
-    if (!renamed.ok) {
-      return renamed;
-    }
-    this.explicitHandle = true;
-    this.unreadTotal = renamed.unreadTotal;
-    this.refreshFooter(ctx);
-    return { ok: true, handle: renamed.handle };
-  }
-
-  async onSessionNameChanged(name: string | undefined, ctx: ExtensionContext): Promise<void> {
-    this.lastCtx = ctx;
-    if (!this.client || this.explicitHandle || !name) return;
-    const renamed = await this.client.rename(name);
-    if (renamed.ok) {
+    if (this.client) {
+      const renamed = await this.client.rename(handle);
+      if (!renamed.ok) {
+        return renamed;
+      }
       this.unreadTotal = renamed.unreadTotal;
       this.refreshFooter(ctx);
+      return { ok: true, handle: renamed.handle };
     }
+    try {
+      const projectCwd = canonicalizeCwd(ctx.cwd);
+      const homeDir = resolveMessengerHome(projectCwd, this.deps.homeDir);
+      const { client, registration } = await this.connectWithRetry(homeDir, projectCwd, ctx, handle);
+      this.applyRegistration(client, registration, ctx);
+      return { ok: true, handle: client.handle };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.refusedHandles.add(handle);
+      if (ctx.hasUI) {
+        ctx.ui.notify(`Messenger unavailable: ${message}`, "warning");
+      }
+      return { ok: false, error: message };
+    }
+  }
+
+  /**
+   * Synchronous handshake for spawning teammates: assigns `payload.done`
+   * before returning so the emitter learns whether messenger handled the
+   * bind. A missing handler means messenger is absent (persona-only child).
+   */
+  handleMemberAdd(payload: {
+    readonly members: readonly { readonly handle: string; readonly sessionId: string }[];
+    done?: Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }>;
+  }): void {
+    if (!this.client) {
+      payload.done = Promise.resolve({
+        ok: false as const,
+        error: "Messenger is not active in this session; start with an agent identity first.",
+      });
+      return;
+    }
+    payload.done = this.client.addTeamMembers(payload.members).catch((error: unknown) => ({
+      ok: false as const,
+      error: error instanceof Error ? error.message : String(error),
+    }));
   }
 
   async onExternalIdentity(handle: string): Promise<void> {
-    if (!this.client) return;
-    const renamed = await this.client.rename(handle);
-    if (renamed.ok) {
-      this.explicitHandle = true;
-      this.unreadTotal = renamed.unreadTotal;
-      this.refreshFooter();
-      if (this.lastCtx) {
-        await this.checkOfflineUnread(this.lastCtx);
+    if (this.refusedHandles.has(handle)) return;
+    if (this.client) {
+      const renamed = await this.client.rename(handle);
+      if (renamed.ok) {
+        this.unreadTotal = renamed.unreadTotal;
+        this.refreshFooter();
+        if (this.lastCtx) {
+          await this.checkOfflineUnread(this.lastCtx);
+        }
       }
+      return;
+    }
+    if (!this.lastCtx) {
+      this.pendingExternalHandle = handle;
+      return;
+    }
+    const activated = await this.activate(handle, this.lastCtx);
+    if (activated.ok && this.lastCtx) {
+      await this.checkOfflineUnread(this.lastCtx);
     }
   }
 

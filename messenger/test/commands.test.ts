@@ -68,7 +68,7 @@ describe("/messenger command", () => {
         hasUI: true,
         mode: "rpc",
         isIdle: () => true,
-        sessionManager: { getBranch: () => [] },
+        sessionManager: { getBranch: () => [], getSessionId: () => "ctx-pi-1" },
         ui: {
           notify(message: string, type?: string) {
             notices.push({ message, type });
@@ -92,32 +92,56 @@ describe("/messenger command", () => {
       registerMessengerCommand(fakePi, controller);
       expect(handler).toBeDefined();
 
-      // Pre-create an unread offline thread for @backend
-      const { canonicalCwd, projectKey } = projectKeyForCwd(project);
-      await daemon.store.createThread(projectKey, canonicalCwd, "frontend", {
+      // Pre-create an unread offline thread for @backend in the team its
+      // upcoming session will resolve into.
+      const { canonicalCwd } = projectKeyForCwd(project);
+      const teamA = daemon.teams.resolve("ctx-pi-1", "backend").teamId;
+      await daemon.store.createThread(teamA, canonicalCwd, "frontend", {
         topic: "api-sync",
         participants: ["backend"],
         body: "Need endpoint schema",
       });
+      // A foreign-team thread naming @backend, plus one it cannot see.
+      const teamB = "bbbbbbbb-0000-4000-8000-000000000002";
+      await daemon.store.createThread(teamB, canonicalCwd, "other", {
+        topic: "foreign-note",
+        participants: ["backend"],
+        body: "From another team",
+      });
+      await daemon.store.createThread(teamB, canonicalCwd, "other", {
+        topic: "secret-note",
+        participants: ["other"],
+        body: "Not for backend",
+      });
 
       await controller.onSessionStart(fakeCtx as unknown as ExtensionContext);
-      expect(controller.stateSnapshot.handle).toMatch(/^session-/);
+      expect(controller.client).toBeUndefined();
+      expect(controller.stateSnapshot.handle).toBeUndefined();
 
-      // /messenger as backend -> updates handle, footer, persists entry, and checks offline unread
+      // /messenger with no identity reports messaging is off
+      await handler?.("", fakeCtx);
+      expect(notices.some((n) => n.message.includes("off") && n.type === "warning")).toBe(true);
+
+      // /messenger as backend -> activates, updates handle, footer, persists entry, checks offline unread
       await handler?.("as backend", fakeCtx);
       expect(controller.stateSnapshot.handle).toBe("backend");
       expect(appendedEntries).toEqual([{ type: IDENTITY_ENTRY_TYPE, data: { handle: "backend" } }]);
       expect(statuses.some((s) => s.text?.includes("@backend"))).toBe(true);
       expect(sentMessages).toHaveLength(1);
 
-      // Subsequent /name change does NOT overwrite explicit /messenger as handle
-      await controller.onSessionNameChanged("random-name", fakeCtx as unknown as ExtensionContext);
-      expect(controller.stateSnapshot.handle).toBe("backend");
-
       // /messenger thread api-sync displays messages without clearing unread count
       await handler?.("thread api-sync", fakeCtx);
       expect(notices.some((n) => n.message.includes("Need endpoint schema"))).toBe(true);
-      expect(await daemon.store.getUnreadTotal(projectKey, canonicalCwd, "backend")).toBe(1);
+      // Inspecting does not advance cursors: api-sync plus the foreign thread stay unread.
+      expect(await daemon.store.getUnreadTotal(teamA, canonicalCwd, "backend")).toBe(2);
+
+      // A qualified ref reaches a foreign-team thread the caller participates in
+      await handler?.(`thread foreign-note@${teamB.slice(0, 8)}`, fakeCtx);
+      expect(notices.some((n) => n.message.includes("From another team"))).toBe(true);
+
+      // A foreign-team thread the caller does not participate in is denied
+      await handler?.("thread secret-note", fakeCtx);
+      expect(notices.some((n) => n.type === "error" && n.message.includes("secret-note"))).toBe(true);
 
       // /messenger status displays peers and threads
       await handler?.("", fakeCtx);

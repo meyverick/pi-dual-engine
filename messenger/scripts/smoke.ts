@@ -1,6 +1,7 @@
 /**
  * Headless E2E smoke test:
  * Exercises multiple real `pi --print` sessions against a stub OpenAI-compatible provider:
+ * 0. Session 0 (no identity in projectC) stays a lone wolf: no state, no daemon, no messenger tools.
  * 1. Session 1 (@frontend in projectA) starts projectA's daemon, calls list_agents & create_thread (targeting backend + offline qa).
  * 2. Session 2 (@backend in projectA) adopts projectA's daemon, receives the unread nudge, calls read_thread & send_message.
  * 3. Session 3 (@other in projectB) starts projectB's own daemon and verifies strict project isolation.
@@ -16,6 +17,7 @@ const root = mkdtempSync(join(tmpdir(), "messenger-smoke-"));
 const agentDir = join(root, "agent");
 const projectA = join(root, "project-a");
 const projectB = join(root, "project-b");
+const projectC = join(root, "project-c");
 const stateA = join(projectA, ".pi", "messenger");
 const stateB = join(projectB, ".pi", "messenger");
 
@@ -23,6 +25,7 @@ mkdirSync(agentDir, { recursive: true });
 mkdirSync(join(projectA, ".agents", "qa"), { recursive: true });
 mkdirSync(join(projectA, ".agents", "backend"), { recursive: true });
 mkdirSync(projectB, { recursive: true });
+mkdirSync(projectC, { recursive: true });
 writeFileSync(join(projectA, ".agents", "qa", "AGENTS.md"), "# QA Persona\n", "utf8");
 writeFileSync(join(projectA, ".agents", "backend", "AGENTS.md"), "# Backend Persona\n", "utf8");
 writeFileSync(join(projectA, ".gitignore"), "dist/\n", "utf8");
@@ -33,7 +36,7 @@ type CapturedRequest = {
 };
 
 const captured: CapturedRequest[] = [];
-let activeScenario: "frontend" | "backend" | "other" = "frontend";
+let activeScenario: "frontend" | "backend" | "other" | "lone" = "frontend";
 let scenarioTurn = 0;
 
 function streamSse(delta: Record<string, unknown>, finishReason: string): Response {
@@ -80,6 +83,11 @@ const server = Bun.serve({
     const body = (await request.json()) as CapturedRequest;
     captured.push(body);
     scenarioTurn += 1;
+
+    // "lone" in projectC: no identity, so the model gets plain text and no tools.
+    if (activeScenario === "lone") {
+      return streamSse({ content: "lone done" }, "stop");
+    }
 
     if (activeScenario === "frontend") {
       if (scenarioTurn === 1) {
@@ -156,9 +164,9 @@ function writeModels(port: number): void {
 }
 
 async function runPiSession(
-  scenario: "frontend" | "backend" | "other",
+  scenario: "frontend" | "backend" | "other" | "lone",
   cwd: string,
-  agentSlug: string,
+  agentSlug: string | undefined,
   prompt: string,
 ): Promise<{ readonly code: number; readonly stderr: string; readonly requests: CapturedRequest[] }> {
   activeScenario = scenario;
@@ -175,8 +183,7 @@ async function runPiSession(
       "stub-model",
       "--extension",
       BUILT,
-      "--messenger-agent",
-      agentSlug,
+      ...(agentSlug === undefined ? [] : ["--messenger-agent", agentSlug]),
       "--no-session",
       "--no-skills",
       "--no-context-files",
@@ -213,6 +220,24 @@ async function main(): Promise<number> {
     return 1;
   }
   writeModels(port);
+
+  // Lone wolf without an identity starts nothing: no state dir, no daemon, no messenger tools.
+  const lone = await runPiSession("lone", projectC, undefined, "Just looking");
+  if (lone.code !== 0) {
+    console.error(`smoke: lone exited ${lone.code}\n${lone.stderr.slice(-1500)}`);
+    return 1;
+  }
+  if (existsSync(join(projectC, ".pi"))) {
+    console.error("smoke: lone-wolf session created project state");
+    return 1;
+  }
+  const loneToolNames = lone.requests.flatMap((r) =>
+    (r.tools ?? []).map((t) => t.function?.name ?? t.name ?? ""),
+  );
+  if (loneToolNames.some((n) => n.startsWith("mcp__messenger__"))) {
+    console.error(`smoke: lone-wolf session saw messenger tools: ${loneToolNames.join(", ")}`);
+    return 1;
+  }
 
   const front = await runPiSession("frontend", projectA, "frontend", "Start discussion");
   if (front.code !== 0) {
@@ -301,7 +326,9 @@ async function main(): Promise<number> {
     return 1;
   }
 
-  console.log("smoke: ok (3 headless Pi sessions, MCP tools, isolation, zero mcp.json, daemon auto-exit)");
+  console.log(
+    "smoke: ok (4 headless Pi sessions, MCP tools, isolation, lone-wolf inert, zero mcp.json, daemon auto-exit)",
+  );
   return 0;
 }
 

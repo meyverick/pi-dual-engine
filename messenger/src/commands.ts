@@ -7,15 +7,19 @@ import { normalizeSlug } from "./project.ts";
 function renderStatusLines(status: {
   readonly self: string;
   readonly canonicalCwd: string;
+  readonly teamId: string;
   readonly agents: readonly { handle: string; status: string; source: string }[];
   readonly threads: readonly {
     slug: string;
     status: string;
     unreadCount: number;
     participants: readonly string[];
+    home: string;
   }[];
   readonly unreadTotal: number;
 }): string[] {
+  const refOf = (slug: string, home: string) =>
+    home === status.teamId ? slug : `${slug}@${home.slice(0, 8)}`;
   const lines = [
     `Messenger @${status.self} (${status.unreadTotal} unread) — ${status.canonicalCwd}`,
     "",
@@ -30,7 +34,7 @@ function renderStatusLines(status: {
     ...(status.threads.length > 0
       ? status.threads.map(
           (t) =>
-            `  #${t.slug} [${t.status}] ${t.unreadCount} unread — ${t.participants.map((p) => `@${p}`).join(", ")}`,
+            `  #${refOf(t.slug, t.home)} [${t.status}] ${t.unreadCount} unread — ${t.participants.map((p) => `@${p}`).join(", ")}`,
         )
       : ["  (none)"]),
   ];
@@ -73,12 +77,6 @@ export function registerMessengerCommand(pi: ExtensionAPI, controller: Messenger
     description:
       "Inspect messenger peers/threads (/messenger, /messenger as <slug>, /messenger thread <slug>)",
     handler: async (args, ctx) => {
-      const client = controller.client;
-      if (!client) {
-        if (ctx.hasUI) ctx.ui.notify("Messenger is not connected in this session.", "warning");
-        return;
-      }
-
       const tokens = args.trim().split(/\s+/).filter(Boolean);
       const sub = tokens[0]?.toLowerCase();
 
@@ -89,16 +87,27 @@ export function registerMessengerCommand(pi: ExtensionAPI, controller: Messenger
           if (ctx.hasUI) ctx.ui.notify("Usage: /messenger as <agent-slug>", "error");
           return;
         }
-        const renamed = await controller.renameHandle(normalized, ctx);
-        if (!renamed.ok) {
-          if (ctx.hasUI) ctx.ui.notify(renamed.error, "error");
+        const activated = await controller.activate(normalized, ctx);
+        if (!activated.ok) {
+          if (ctx.hasUI) ctx.ui.notify(activated.error, "error");
           return;
         }
-        pi.appendEntry(IDENTITY_ENTRY_TYPE, { handle: renamed.handle });
+        pi.appendEntry(IDENTITY_ENTRY_TYPE, { handle: activated.handle });
         if (ctx.hasUI) {
-          ctx.ui.notify(`Messenger identity set to @${renamed.handle}`, "info");
+          ctx.ui.notify(`Messenger identity set to @${activated.handle}`, "info");
         }
         await controller.checkOfflineUnread(ctx);
+        return;
+      }
+
+      const client = controller.client;
+      if (!client) {
+        if (ctx.hasUI) {
+          ctx.ui.notify(
+            "Messenger is off in this session (no agent identity). Start Pi with --agent <slug> or run /messenger as <slug> to enable it.",
+            "warning",
+          );
+        }
         return;
       }
 
@@ -110,14 +119,16 @@ export function registerMessengerCommand(pi: ExtensionAPI, controller: Messenger
         }
         try {
           const { thread, messages } = await client.inspectThread(slug);
+          const ref =
+            thread.home === client.teamId ? thread.slug : `${thread.slug}@${thread.home.slice(0, 8)}`;
           const lines = [
-            `#${thread.slug} [${thread.status}] — participants: ${thread.participants.map((p) => `@${p}`).join(", ")}`,
+            `#${ref} [${thread.status}] — participants: ${thread.participants.map((p) => `@${p}`).join(", ")}`,
             "",
             ...(messages.length > 0
               ? messages.map((m) => `[#${m.id}] @${m.sender} (${m.timestamp}): ${m.body}`)
               : ["(no messages)"]),
           ];
-          await showLines(ctx, `Thread #${thread.slug}`, lines);
+          await showLines(ctx, `Thread #${ref}`, lines);
         } catch (error) {
           if (ctx.hasUI) {
             ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");

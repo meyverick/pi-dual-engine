@@ -1,4 +1,13 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { ensureStateDir, normalizeSlug } from "./project.ts";
 import type {
@@ -20,7 +29,7 @@ export type ReadThreadResult = {
   readonly nextAfterId: number | null;
 };
 
-function writeJsonAtomic(filePath: string, data: unknown): void {
+export function writeJsonAtomic(filePath: string, data: unknown): void {
   const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync(tempPath, JSON.stringify(data, null, 2), "utf8");
   renameSync(tempPath, filePath);
@@ -42,9 +51,14 @@ export class MessengerStoreError extends Error {
   }
 }
 
+function displayRef(slug: string, home: string, callerTeam: string): string {
+  return home === callerTeam ? slug : `${slug}@${home.slice(0, 8)}`;
+}
+
 /**
- * Durable per-project mailbox store backed by atomic `threads.json` and append-only `threads/<slug>.jsonl`.
- * All writes for a project serialize through an in-memory promise queue.
+ * Durable per-team mailbox store. Threads live under `<state>/<teamId>/` with
+ * atomic `threads.json` and append-only `threads/<slug>.jsonl`. All writes for
+ * a team serialize through an in-memory promise queue.
  */
 export class MessengerStore {
   readonly homeDir: string;
@@ -56,46 +70,80 @@ export class MessengerStore {
     ensureStateDir(this.homeDir);
   }
 
-  private projectDir(_projectKey: string): string {
-    return this.homeDir;
+  private teamDir(teamId: string): string {
+    return join(this.homeDir, teamId);
   }
 
-  private threadsJsonPath(projectKey: string): string {
-    return join(this.projectDir(projectKey), "threads.json");
+  private threadsJsonPath(teamId: string): string {
+    return join(this.teamDir(teamId), "threads.json");
   }
 
-  private threadMessagesPath(projectKey: string, slug: string): string {
-    return join(this.projectDir(projectKey), "threads", `${slug}.jsonl`);
+  private threadMessagesPath(teamId: string, slug: string): string {
+    return join(this.teamDir(teamId), "threads", `${slug}.jsonl`);
   }
 
-  private enqueue<T>(projectKey: string, fn: () => Promise<T> | T): Promise<T> {
-    const prev = this.queues.get(projectKey) ?? Promise.resolve();
+  /** Team folders present on disk (each holds a threads.json). */
+  private teamDirs(): string[] {
+    let entries: string[];
+    try {
+      entries = readdirSync(this.homeDir);
+    } catch {
+      return [];
+    }
+    const out: string[] = [];
+    for (const entry of entries) {
+      if (entry === "threads") continue;
+      try {
+        if (
+          statSync(join(this.homeDir, entry)).isDirectory() &&
+          existsSync(join(this.homeDir, entry, "threads.json"))
+        ) {
+          out.push(entry);
+        }
+      } catch {
+        // Ignore unreadable entries.
+      }
+    }
+    return out.sort();
+  }
+
+  private enqueue<T>(teamId: string, fn: () => Promise<T> | T): Promise<T> {
+    const prev = this.queues.get(teamId) ?? Promise.resolve();
     const next = prev.then(fn, fn);
     this.queues.set(
-      projectKey,
+      teamId,
       next.catch(() => undefined),
     );
     return next;
   }
 
-  private ensureProject(projectKey: string, canonicalCwd: string): Record<string, ThreadMetadata> {
-    const existing = this.cache.get(projectKey);
-    if (existing) return existing;
-
-    const dir = this.projectDir(projectKey);
-    mkdirSync(join(dir, "threads"), { recursive: true });
-    const projectFile = join(dir, "project.json");
+  private ensureProjectFile(canonicalCwd: string): void {
+    const projectFile = join(this.homeDir, "project.json");
     if (!existsSync(projectFile)) {
       writeJsonAtomic(projectFile, { cwd: canonicalCwd, createdAt: new Date().toISOString() });
     }
-    const loaded = readJsonSafe<ThreadsFile>(this.threadsJsonPath(projectKey));
-    const map: Record<string, ThreadMetadata> = loaded?.threads ? { ...loaded.threads } : {};
-    this.cache.set(projectKey, map);
+  }
+
+  private ensureTeam(teamId: string, canonicalCwd: string): Record<string, ThreadMetadata> {
+    const existing = this.cache.get(teamId);
+    if (existing) return existing;
+
+    const dir = this.teamDir(teamId);
+    mkdirSync(join(dir, "threads"), { recursive: true });
+    this.ensureProjectFile(canonicalCwd);
+    const loaded = readJsonSafe<ThreadsFile>(this.threadsJsonPath(teamId));
+    const map: Record<string, ThreadMetadata> = {};
+    if (loaded?.threads) {
+      for (const [slug, thread] of Object.entries(loaded.threads)) {
+        map[slug] = { ...thread, home: thread.home ?? teamId };
+      }
+    }
+    this.cache.set(teamId, map);
     return map;
   }
 
-  private saveThreads(projectKey: string, map: Record<string, ThreadMetadata>): void {
-    writeJsonAtomic(this.threadsJsonPath(projectKey), { threads: map });
+  private saveThreads(teamId: string, map: Record<string, ThreadMetadata>): void {
+    writeJsonAtomic(this.threadsJsonPath(teamId), { threads: map });
   }
 
   private cursorFor(thread: ThreadMetadata, handle: string): ThreadCursor {
@@ -110,8 +158,8 @@ export class MessengerStore {
     }
   }
 
-  private readMessagesFromDisk(projectKey: string, slug: string): ThreadMessage[] {
-    const path = this.threadMessagesPath(projectKey, slug);
+  private readMessagesFromDisk(teamId: string, slug: string): ThreadMessage[] {
+    const path = this.threadMessagesPath(teamId, slug);
     if (!existsSync(path)) return [];
     const raw = readFileSync(path, "utf8");
     const messages: ThreadMessage[] = [];
@@ -126,37 +174,160 @@ export class MessengerStore {
     return messages;
   }
 
+  private matchTeamId(idPrefix: string): string | undefined {
+    const dirs = this.teamDirs();
+    if (dirs.includes(idPrefix)) return idPrefix;
+    const matches = dirs.filter((d) => d.startsWith(idPrefix));
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+
+  private listQualifiedForms(slug: string, handle: string): string[] {
+    const forms: string[] = [];
+    for (const tid of this.teamDirs()) {
+      const threads = this.ensureTeam(tid, "");
+      const thread = threads[slug];
+      if (thread && thread.participants.includes(handle)) {
+        forms.push(`${slug}@${tid.slice(0, 8)}`);
+      }
+    }
+    return forms.sort();
+  }
+
+  /**
+   * Resolve a thread reference (`slug` or `slug@<team-id-prefix>`) to its home
+   * team. A bare slug resolves in the caller's team first, then in the unique
+   * other team where the handle participates. Anything else is an error that
+   * lists the qualified forms when they exist.
+   */
+  private resolveRef(
+    teamId: string,
+    canonicalCwd: string,
+    handle: string | undefined,
+    ref: string,
+    options: { readonly requireParticipant: boolean } = { requireParticipant: true },
+  ): {
+    readonly teamId: string;
+    readonly thread: ThreadMetadata;
+    readonly threads: Record<string, ThreadMetadata>;
+  } {
+    const at = ref.indexOf("@");
+    const slug = (at < 0 ? ref : ref.slice(0, at)).replace(/^#/, "");
+    const idPrefix = at < 0 ? undefined : ref.slice(at + 1);
+    if (!slug) {
+      throw new MessengerStoreError("NOT_FOUND", `Thread "${ref}" does not exist in this project.`);
+    }
+
+    const checkParticipant = (thread: ThreadMetadata): boolean => {
+      if (!options.requireParticipant || !handle) return true;
+      return thread.participants.includes(handle);
+    };
+    const forbidden = (thread: ThreadMetadata): MessengerStoreError | undefined => {
+      if (options.requireParticipant && handle && !thread.participants.includes(handle)) {
+        return new MessengerStoreError(
+          "FORBIDDEN",
+          `Agent "${handle}" is not a participant of thread "${thread.slug}".`,
+        );
+      }
+      return undefined;
+    };
+
+    if (idPrefix === undefined) {
+      const own = this.ensureTeam(teamId, canonicalCwd);
+      const inOwn = own[slug];
+      if (inOwn) {
+        const denial = forbidden(inOwn);
+        if (denial) throw denial;
+        return { teamId, thread: inOwn, threads: own };
+      }
+      const matches: { teamId: string; thread: ThreadMetadata; threads: Record<string, ThreadMetadata> }[] =
+        [];
+      for (const tid of this.teamDirs()) {
+        if (tid === teamId) continue;
+        const threads = this.ensureTeam(tid, canonicalCwd);
+        const thread = threads[slug];
+        if (thread && checkParticipant(thread)) {
+          matches.push({ teamId: tid, thread, threads });
+        }
+      }
+      if (matches.length === 1 && matches[0]) {
+        const denial = forbidden(matches[0].thread);
+        if (denial) throw denial;
+        return matches[0];
+      }
+      if (matches.length > 1) {
+        const forms = matches.map((m) => `${slug}@${m.teamId.slice(0, 8)}`).sort();
+        throw new MessengerStoreError(
+          "NOT_FOUND",
+          `Thread "${slug}" exists in multiple teams: ${forms.join(", ")}. Use slug@<id>.`,
+        );
+      }
+      const forms = handle ? this.listQualifiedForms(slug, handle) : [];
+      throw new MessengerStoreError(
+        "NOT_FOUND",
+        forms.length > 0
+          ? `Thread "${slug}" does not exist in this project. Did you mean ${forms.join(", ")}?`
+          : `Thread "${slug}" does not exist in this project.`,
+      );
+    }
+
+    const matched = idPrefix ? this.matchTeamId(idPrefix) : undefined;
+    if (!matched) {
+      throw new MessengerStoreError("NOT_FOUND", `Thread "${ref}" does not exist in this project.`);
+    }
+    const threads = this.ensureTeam(matched, canonicalCwd);
+    const existing = threads[slug];
+    if (!existing) {
+      throw new MessengerStoreError("NOT_FOUND", `Thread "${ref}" does not exist in this project.`);
+    }
+    const denial = forbidden(existing);
+    if (denial) throw denial;
+    return { teamId: matched, thread: existing, threads };
+  }
+
+  private collectThreads(
+    teamId: string,
+    canonicalCwd: string,
+    handle: string,
+    options: { readonly unreadOnly?: boolean; readonly includeResolved?: boolean },
+  ): ThreadSummary[] {
+    const threads = this.ensureTeam(teamId, canonicalCwd);
+    const result: ThreadSummary[] = [];
+    for (const thread of Object.values(threads)) {
+      if (!thread.participants.includes(handle)) continue;
+      if (!options.includeResolved && thread.status === "resolved") continue;
+      const cursor = this.cursorFor(thread, handle);
+      const unreadCount = Math.max(0, thread.latestMessageId - cursor.read);
+      if (options.unreadOnly && unreadCount === 0) continue;
+      result.push({
+        slug: thread.slug,
+        title: thread.title,
+        participants: [...thread.participants],
+        status: thread.status,
+        updatedAt: thread.updatedAt,
+        latestMessageId: thread.latestMessageId,
+        unreadCount,
+        home: teamId,
+      });
+    }
+    return result;
+  }
+
   async listThreads(
-    projectKey: string,
+    teamId: string,
     canonicalCwd: string,
     handle: string,
     options: { readonly unreadOnly?: boolean; readonly includeResolved?: boolean } = {},
   ): Promise<ThreadSummary[]> {
-    return this.enqueue(projectKey, () => {
-      const threads = this.ensureProject(projectKey, canonicalCwd);
-      const result: ThreadSummary[] = [];
-      for (const thread of Object.values(threads)) {
-        if (!thread.participants.includes(handle)) continue;
-        if (!options.includeResolved && thread.status === "resolved") continue;
-        const cursor = this.cursorFor(thread, handle);
-        const unreadCount = Math.max(0, thread.latestMessageId - cursor.read);
-        if (options.unreadOnly && unreadCount === 0) continue;
-        result.push({
-          slug: thread.slug,
-          title: thread.title,
-          participants: [...thread.participants],
-          status: thread.status,
-          updatedAt: thread.updatedAt,
-          latestMessageId: thread.latestMessageId,
-          unreadCount,
-        });
-      }
-      return result.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    });
+    const result: ThreadSummary[] = [];
+    for (const tid of [teamId, ...this.teamDirs().filter((t) => t !== teamId)]) {
+      const partial = await this.enqueue(tid, () => this.collectThreads(tid, canonicalCwd, handle, options));
+      result.push(...partial);
+    }
+    return result.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   async createThread(
-    projectKey: string,
+    teamId: string,
     canonicalCwd: string,
     creator: string,
     input: {
@@ -165,7 +336,7 @@ export class MessengerStore {
       readonly body: string;
     },
   ): Promise<{ readonly thread: ThreadMetadata; readonly message: ThreadMessage }> {
-    return this.enqueue(projectKey, () => {
+    return this.enqueue(teamId, () => {
       const baseSlug = normalizeSlug(input.topic);
       if (!baseSlug) {
         throw new MessengerStoreError("INVALID_INPUT", "Thread topic must contain alphanumeric characters.");
@@ -179,7 +350,7 @@ export class MessengerStore {
         throw new MessengerStoreError("INVALID_INPUT", "Thread must have at least one participant.");
       }
 
-      const threads = this.ensureProject(projectKey, canonicalCwd);
+      const threads = this.ensureTeam(teamId, canonicalCwd);
       const slug = this.deduplicateSlug(baseSlug, threads);
       const now = new Date().toISOString();
       const message: ThreadMessage = { id: 1, sender: creator, body, timestamp: now };
@@ -198,37 +369,33 @@ export class MessengerStore {
         updatedAt: now,
         latestMessageId: 1,
         cursors,
+        home: teamId,
       };
 
-      appendFileSync(this.threadMessagesPath(projectKey, slug), `${JSON.stringify(message)}\n`, "utf8");
+      appendFileSync(this.threadMessagesPath(teamId, slug), `${JSON.stringify(message)}\n`, "utf8");
       threads[slug] = thread;
-      this.saveThreads(projectKey, threads);
+      this.saveThreads(teamId, threads);
       return { thread, message };
     });
   }
 
   async sendMessage(
-    projectKey: string,
+    teamId: string,
     canonicalCwd: string,
     sender: string,
-    threadSlug: string,
+    threadRef: string,
     bodyText: string,
   ): Promise<{ readonly thread: ThreadMetadata; readonly message: ThreadMessage }> {
-    return this.enqueue(projectKey, () => {
-      const body = bodyText.trim();
-      if (!body) {
-        throw new MessengerStoreError("INVALID_INPUT", "Message body must not be empty.");
-      }
-      const threads = this.ensureProject(projectKey, canonicalCwd);
-      const existing = threads[threadSlug];
+    const body = bodyText.trim();
+    if (!body) {
+      throw new MessengerStoreError("INVALID_INPUT", "Message body must not be empty.");
+    }
+    const resolved = this.resolveRef(teamId, canonicalCwd, sender, threadRef);
+    return this.enqueue(resolved.teamId, () => {
+      const threads = this.ensureTeam(resolved.teamId, canonicalCwd);
+      const existing = threads[resolved.thread.slug];
       if (!existing) {
-        throw new MessengerStoreError("NOT_FOUND", `Thread "${threadSlug}" does not exist in this project.`);
-      }
-      if (!existing.participants.includes(sender)) {
-        throw new MessengerStoreError(
-          "FORBIDDEN",
-          `Agent "${sender}" is not a participant of thread "${threadSlug}".`,
-        );
+        throw new MessengerStoreError("NOT_FOUND", `Thread "${threadRef}" does not exist in this project.`);
       }
 
       const nextId = existing.latestMessageId + 1;
@@ -249,36 +416,35 @@ export class MessengerStore {
         cursors: updatedCursors,
       };
 
-      appendFileSync(this.threadMessagesPath(projectKey, threadSlug), `${JSON.stringify(message)}\n`, "utf8");
-      threads[threadSlug] = updatedThread;
-      this.saveThreads(projectKey, threads);
+      appendFileSync(
+        this.threadMessagesPath(resolved.teamId, existing.slug),
+        `${JSON.stringify(message)}\n`,
+        "utf8",
+      );
+      threads[existing.slug] = updatedThread;
+      this.saveThreads(resolved.teamId, threads);
       return { thread: updatedThread, message };
     });
   }
 
   async readThread(
-    projectKey: string,
+    teamId: string,
     canonicalCwd: string,
     reader: string,
-    threadSlug: string,
+    threadRef: string,
     options: { readonly afterId?: number; readonly limit?: number; readonly advanceCursor?: boolean } = {},
   ): Promise<ReadThreadResult> {
-    return this.enqueue(projectKey, () => {
-      const threads = this.ensureProject(projectKey, canonicalCwd);
-      const existing = threads[threadSlug];
+    const resolved = this.resolveRef(teamId, canonicalCwd, reader, threadRef);
+    return this.enqueue(resolved.teamId, () => {
+      const threads = this.ensureTeam(resolved.teamId, canonicalCwd);
+      const existing = threads[resolved.thread.slug];
       if (!existing) {
-        throw new MessengerStoreError("NOT_FOUND", `Thread "${threadSlug}" does not exist in this project.`);
-      }
-      if (!existing.participants.includes(reader)) {
-        throw new MessengerStoreError(
-          "FORBIDDEN",
-          `Agent "${reader}" is not a participant of thread "${threadSlug}".`,
-        );
+        throw new MessengerStoreError("NOT_FOUND", `Thread "${threadRef}" does not exist in this project.`);
       }
 
       const afterId = options.afterId ?? 0;
       const limit = Math.min(Math.max(options.limit ?? 50, 1), 100);
-      const all = this.readMessagesFromDisk(projectKey, threadSlug).filter((m) => m.id > afterId);
+      const all = this.readMessagesFromDisk(resolved.teamId, existing.slug).filter((m) => m.id > afterId);
       const page = all.slice(0, limit);
       const hasMore = all.length > page.length;
       const lastReturnedId = page.length > 0 ? (page[page.length - 1]?.id ?? afterId) : afterId;
@@ -297,8 +463,8 @@ export class MessengerStore {
               [reader]: { read: nextRead, notified: nextNotified },
             },
           };
-          threads[threadSlug] = updatedThread;
-          this.saveThreads(projectKey, threads);
+          threads[existing.slug] = updatedThread;
+          this.saveThreads(resolved.teamId, threads);
         }
       }
 
@@ -306,43 +472,35 @@ export class MessengerStore {
     });
   }
 
-  /** Read-only inspection for human `/messenger thread <slug>` — never checks participation or mutates cursors. */
+  /** Read-only inspection for human `/messenger thread <ref>` — checks participation, never mutates cursors. */
   async inspectThread(
-    projectKey: string,
+    teamId: string,
     canonicalCwd: string,
-    threadSlug: string,
+    reader: string,
+    threadRef: string,
     limit = 50,
   ): Promise<{ readonly thread: ThreadMetadata; readonly messages: readonly ThreadMessage[] }> {
-    return this.enqueue(projectKey, () => {
-      const threads = this.ensureProject(projectKey, canonicalCwd);
-      const existing = threads[threadSlug];
-      if (!existing) {
-        throw new MessengerStoreError("NOT_FOUND", `Thread "${threadSlug}" does not exist in this project.`);
-      }
-      const all = this.readMessagesFromDisk(projectKey, threadSlug);
+    const resolved = this.resolveRef(teamId, canonicalCwd, reader, threadRef);
+    return this.enqueue(resolved.teamId, () => {
+      const all = this.readMessagesFromDisk(resolved.teamId, resolved.thread.slug);
       const clamped = Math.min(Math.max(limit, 1), 200);
-      return { thread: existing, messages: all.slice(-clamped) };
+      return { thread: resolved.thread, messages: all.slice(-clamped) };
     });
   }
 
   async addParticipants(
-    projectKey: string,
+    teamId: string,
     canonicalCwd: string,
     actor: string,
-    threadSlug: string,
+    threadRef: string,
     newParticipants: readonly string[],
   ): Promise<{ readonly thread: ThreadMetadata; readonly added: readonly string[] }> {
-    return this.enqueue(projectKey, () => {
-      const threads = this.ensureProject(projectKey, canonicalCwd);
-      const existing = threads[threadSlug];
+    const resolved = this.resolveRef(teamId, canonicalCwd, actor, threadRef);
+    return this.enqueue(resolved.teamId, () => {
+      const threads = this.ensureTeam(resolved.teamId, canonicalCwd);
+      const existing = threads[resolved.thread.slug];
       if (!existing) {
-        throw new MessengerStoreError("NOT_FOUND", `Thread "${threadSlug}" does not exist in this project.`);
-      }
-      if (!existing.participants.includes(actor)) {
-        throw new MessengerStoreError(
-          "FORBIDDEN",
-          `Agent "${actor}" is not a participant of thread "${threadSlug}".`,
-        );
+        throw new MessengerStoreError("NOT_FOUND", `Thread "${threadRef}" does not exist in this project.`);
       }
 
       const added: string[] = [];
@@ -363,29 +521,24 @@ export class MessengerStore {
         cursors,
         updatedAt: new Date().toISOString(),
       };
-      threads[threadSlug] = updated;
-      this.saveThreads(projectKey, threads);
+      threads[existing.slug] = updated;
+      this.saveThreads(resolved.teamId, threads);
       return { thread: updated, added };
     });
   }
 
   async resolveThread(
-    projectKey: string,
+    teamId: string,
     canonicalCwd: string,
     actor: string,
-    threadSlug: string,
+    threadRef: string,
   ): Promise<ThreadMetadata> {
-    return this.enqueue(projectKey, () => {
-      const threads = this.ensureProject(projectKey, canonicalCwd);
-      const existing = threads[threadSlug];
+    const resolved = this.resolveRef(teamId, canonicalCwd, actor, threadRef);
+    return this.enqueue(resolved.teamId, () => {
+      const threads = this.ensureTeam(resolved.teamId, canonicalCwd);
+      const existing = threads[resolved.thread.slug];
       if (!existing) {
-        throw new MessengerStoreError("NOT_FOUND", `Thread "${threadSlug}" does not exist in this project.`);
-      }
-      if (!existing.participants.includes(actor)) {
-        throw new MessengerStoreError(
-          "FORBIDDEN",
-          `Agent "${actor}" is not a participant of thread "${threadSlug}".`,
-        );
+        throw new MessengerStoreError("NOT_FOUND", `Thread "${threadRef}" does not exist in this project.`);
       }
       if (existing.status === "resolved") return existing;
       const updated: ThreadMetadata = {
@@ -393,83 +546,97 @@ export class MessengerStore {
         status: "resolved",
         updatedAt: new Date().toISOString(),
       };
-      threads[threadSlug] = updated;
-      this.saveThreads(projectKey, threads);
+      threads[existing.slug] = updated;
+      this.saveThreads(resolved.teamId, threads);
       return updated;
     });
   }
 
   async getPendingNudges(
-    projectKey: string,
+    teamId: string,
     canonicalCwd: string,
     handle: string,
     mode: "notified" | "offline" = "notified",
   ): Promise<PendingNudgeItem[]> {
-    return this.enqueue(projectKey, () => {
-      const threads = this.ensureProject(projectKey, canonicalCwd);
-      const items: PendingNudgeItem[] = [];
-      for (const thread of Object.values(threads)) {
-        if (!thread.participants.includes(handle)) continue;
-        const cursor = this.cursorFor(thread, handle);
-        const watermark = mode === "offline" ? cursor.read : cursor.notified;
-        if (thread.latestMessageId <= watermark) continue;
+    const items: PendingNudgeItem[] = [];
+    for (const tid of [teamId, ...this.teamDirs().filter((t) => t !== teamId)]) {
+      const partial = await this.enqueue(tid, () => {
+        const threads = this.ensureTeam(tid, canonicalCwd);
+        const found: PendingNudgeItem[] = [];
+        for (const thread of Object.values(threads)) {
+          if (!thread.participants.includes(handle)) continue;
+          const cursor = this.cursorFor(thread, handle);
+          const watermark = mode === "offline" ? cursor.read : cursor.notified;
+          if (thread.latestMessageId <= watermark) continue;
 
-        const unseen = this.readMessagesFromDisk(projectKey, thread.slug).filter(
-          (m) => m.id > watermark && m.sender !== handle,
-        );
-        if (unseen.length === 0) continue;
-        const senders = [...new Set(unseen.map((m) => m.sender))];
-        items.push({
-          thread: thread.slug,
-          unreadCount: Math.max(0, thread.latestMessageId - cursor.read),
-          senders,
-          latestMessageId: thread.latestMessageId,
-        });
-      }
-      return items;
-    });
+          const unseen = this.readMessagesFromDisk(tid, thread.slug).filter(
+            (m) => m.id > watermark && m.sender !== handle,
+          );
+          if (unseen.length === 0) continue;
+          const senders = [...new Set(unseen.map((m) => m.sender))];
+          found.push({
+            thread: thread.slug,
+            unreadCount: Math.max(0, thread.latestMessageId - cursor.read),
+            senders,
+            latestMessageId: thread.latestMessageId,
+            ref: displayRef(thread.slug, tid, teamId),
+          });
+        }
+        return found;
+      });
+      items.push(...partial);
+    }
+    return items;
   }
 
   async ackNotified(
-    projectKey: string,
+    teamId: string,
     canonicalCwd: string,
     handle: string,
     acks: readonly { readonly thread: string; readonly latestMessageId: number }[],
   ): Promise<void> {
     if (acks.length === 0) return;
-    return this.enqueue(projectKey, () => {
-      const threads = this.ensureProject(projectKey, canonicalCwd);
-      let dirty = false;
-      for (const ack of acks) {
-        const existing = threads[ack.thread];
-        if (!existing || !existing.participants.includes(handle)) continue;
-        const prev = this.cursorFor(existing, handle);
-        const nextNotified = Math.max(prev.notified, ack.latestMessageId);
-        if (nextNotified !== prev.notified) {
-          threads[ack.thread] = {
-            ...existing,
-            cursors: {
-              ...existing.cursors,
-              [handle]: { read: prev.read, notified: nextNotified },
-            },
-          };
-          dirty = true;
+    for (const tid of [teamId, ...this.teamDirs().filter((t) => t !== teamId)]) {
+      await this.enqueue(tid, () => {
+        const threads = this.ensureTeam(tid, canonicalCwd);
+        let dirty = false;
+        for (const ack of acks) {
+          const slug = ack.thread.split("@")[0] ?? ack.thread;
+          const existing = threads[slug];
+          if (!existing || !existing.participants.includes(handle)) continue;
+          const prev = this.cursorFor(existing, handle);
+          const nextNotified = Math.max(prev.notified, ack.latestMessageId);
+          if (nextNotified !== prev.notified) {
+            threads[slug] = {
+              ...existing,
+              cursors: {
+                ...existing.cursors,
+                [handle]: { read: prev.read, notified: nextNotified },
+              },
+            };
+            dirty = true;
+          }
         }
-      }
-      if (dirty) this.saveThreads(projectKey, threads);
-    });
+        if (dirty) this.saveThreads(tid, threads);
+      });
+    }
   }
 
-  async getUnreadTotal(projectKey: string, canonicalCwd: string, handle: string): Promise<number> {
-    return this.enqueue(projectKey, () => {
-      const threads = this.ensureProject(projectKey, canonicalCwd);
-      let total = 0;
-      for (const thread of Object.values(threads)) {
-        if (!thread.participants.includes(handle)) continue;
-        const cursor = this.cursorFor(thread, handle);
-        total += Math.max(0, thread.latestMessageId - cursor.read);
-      }
-      return total;
-    });
+  async getUnreadTotal(teamId: string, canonicalCwd: string, handle: string): Promise<number> {
+    let total = 0;
+    for (const tid of [teamId, ...this.teamDirs().filter((t) => t !== teamId)]) {
+      const partial = await this.enqueue(tid, () => {
+        const threads = this.ensureTeam(tid, canonicalCwd);
+        let subtotal = 0;
+        for (const thread of Object.values(threads)) {
+          if (!thread.participants.includes(handle)) continue;
+          const cursor = this.cursorFor(thread, handle);
+          subtotal += Math.max(0, thread.latestMessageId - cursor.read);
+        }
+        return subtotal;
+      });
+      total += partial;
+    }
+    return total;
   }
 }

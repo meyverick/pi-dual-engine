@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { normalizeSlug, projectKeyForCwd } from "../project.ts";
 import { discoverRosterSlugs } from "../roster.ts";
+import type { TeamRegistry } from "../teams.ts";
 import type { AgentInfo } from "../types.ts";
 
 export type LiveSession = {
@@ -9,6 +10,10 @@ export type LiveSession = {
   readonly pid: number;
   readonly projectKey: string;
   readonly canonicalCwd: string;
+  /** Pi session identifier from the connecting Pi process. Survives reload and resume. */
+  readonly piSessionId: string;
+  /** Team this session is scoped to, resolved at registration. */
+  readonly teamId: string;
   handle: string;
   readonly connectedAt: number;
   sseResponse?: ServerResponse;
@@ -18,13 +23,12 @@ export type RegisterSessionInput = {
   readonly pid: number;
   readonly cwd: string;
   readonly requestedHandle?: string;
+  readonly piSessionId: string;
 };
 
-export type RegisterSessionResult = {
-  readonly session: LiveSession;
-  readonly conflict: boolean;
-  readonly conflictHandle?: string;
-};
+export type RegisterSessionResult =
+  | { readonly ok: true; readonly session: LiveSession }
+  | { readonly ok: false; readonly reason: "missing_handle" | "handle_taken" };
 
 export type SseEvent =
   | {
@@ -58,6 +62,8 @@ export class SessionRegistry {
   private readonly graceMs: number;
   private readonly isPidAlive: (pid: number) => boolean;
   private readonly onZeroSessions?: () => void;
+  private readonly teams?: TeamRegistry;
+  private readonly onUnregister?: (session: LiveSession) => void;
   private graceTimer: ReturnType<typeof setTimeout> | undefined;
   private sweepTimer: ReturnType<typeof setInterval> | undefined;
   private shuttingDown = false;
@@ -68,11 +74,15 @@ export class SessionRegistry {
       readonly sweepIntervalMs?: number;
       readonly isPidAlive?: (pid: number) => boolean;
       readonly onZeroSessions?: () => void;
+      readonly teams?: TeamRegistry;
+      readonly onUnregister?: (session: LiveSession) => void;
     } = {},
   ) {
     this.graceMs = options.graceMs ?? Number(process.env.PI_MESSENGER_GRACE_MS ?? 5_000);
     this.isPidAlive = options.isPidAlive ?? defaultIsPidAlive;
     this.onZeroSessions = options.onZeroSessions;
+    this.teams = options.teams;
+    this.onUnregister = options.onUnregister;
 
     const sweepMs = options.sweepIntervalMs ?? 5_000;
     if (sweepMs > 0) {
@@ -117,17 +127,17 @@ export class SessionRegistry {
     }, this.graceMs);
   }
 
-  private makeEphemeralHandle(projectKey: string, sessionId: string): string {
-    const base = `session-${sessionId.slice(0, 6)}`;
-    if (!this.findByHandle(projectKey, base)) return base;
-    return `session-${sessionId.slice(0, 10)}`;
-  }
-
   findByHandle(projectKey: string, handle: string): LiveSession | undefined {
     for (const session of this.sessions.values()) {
       if (session.projectKey === projectKey && session.handle === handle) return session;
     }
     return undefined;
+  }
+
+  /** Whether a live session currently holds the handle in the project. */
+  isHandleTaken(projectKey: string, handle: string): boolean {
+    const owner = this.findByHandle(projectKey, handle);
+    return !!owner && this.isPidAlive(owner.pid);
   }
 
   getSession(sessionId: string): LiveSession | undefined {
@@ -137,38 +147,31 @@ export class SessionRegistry {
   register(input: RegisterSessionInput): RegisterSessionResult {
     this.cancelGraceTimer();
     const { canonicalCwd, projectKey } = projectKeyForCwd(input.cwd);
-    const sessionId = randomUUID();
     const normalized = input.requestedHandle ? normalizeSlug(input.requestedHandle) : undefined;
-
-    let handle: string;
-    let conflict = false;
-    let conflictHandle: string | undefined;
-
-    if (normalized) {
-      const owner = this.findByHandle(projectKey, normalized);
-      if (owner && this.isPidAlive(owner.pid)) {
-        conflict = true;
-        conflictHandle = normalized;
-        handle = this.makeEphemeralHandle(projectKey, sessionId);
-      } else {
-        if (owner) this.unregister(owner.sessionId);
-        handle = normalized;
-      }
-    } else {
-      handle = this.makeEphemeralHandle(projectKey, sessionId);
+    if (!normalized) {
+      return { ok: false, reason: "missing_handle" };
     }
 
+    const owner = this.findByHandle(projectKey, normalized);
+    if (owner && this.isPidAlive(owner.pid)) {
+      return { ok: false, reason: "handle_taken" };
+    }
+    if (owner) this.unregister(owner.sessionId);
+
+    const teamId = this.teams ? this.teams.resolve(input.piSessionId, normalized).teamId : `~${normalized}`;
     const session: LiveSession = {
-      sessionId,
+      sessionId: randomUUID(),
       pid: input.pid,
       projectKey,
       canonicalCwd,
-      handle,
+      piSessionId: input.piSessionId,
+      teamId,
+      handle: normalized,
       connectedAt: Date.now(),
     };
-    this.sessions.set(sessionId, session);
+    this.sessions.set(session.sessionId, session);
     this.broadcastPresence(projectKey, canonicalCwd);
-    return { session, conflict, conflictHandle };
+    return { ok: true, session };
   }
 
   rename(
@@ -198,6 +201,11 @@ export class SessionRegistry {
     const session = this.sessions.get(sessionId);
     if (!session) return false;
     this.sessions.delete(sessionId);
+    try {
+      this.onUnregister?.(session);
+    } catch {
+      // Release failures must not break session teardown.
+    }
     if (session.sseResponse && !session.sseResponse.writableEnded) {
       try {
         session.sseResponse.end();
@@ -232,10 +240,10 @@ export class SessionRegistry {
     this.unregister(sessionId);
   }
 
-  listProjectAgents(projectKey: string, canonicalCwd: string): AgentInfo[] {
+  listProjectAgents(projectKey: string, canonicalCwd: string, teamId: string): AgentInfo[] {
     const onlineByHandle = new Map<string, LiveSession>();
     for (const session of this.sessions.values()) {
-      if (session.projectKey === projectKey) {
+      if (session.projectKey === projectKey && session.teamId === teamId) {
         onlineByHandle.set(session.handle, session);
       }
     }
@@ -268,10 +276,10 @@ export class SessionRegistry {
     });
   }
 
-  onlineCountInProject(projectKey: string): number {
+  onlineCountInProject(projectKey: string, teamId: string): number {
     let count = 0;
     for (const session of this.sessions.values()) {
-      if (session.projectKey === projectKey) count += 1;
+      if (session.projectKey === projectKey && session.teamId === teamId) count += 1;
     }
     return count;
   }
@@ -286,11 +294,18 @@ export class SessionRegistry {
   }
 
   broadcastPresence(projectKey: string, canonicalCwd: string): void {
-    const agents = this.listProjectAgents(projectKey, canonicalCwd);
-    const onlineCount = agents.filter((a) => a.status === "online").length;
-    const event: SseEvent = { type: "presence", projectKey, onlineCount, agents };
+    const byTeam = new Map<string, LiveSession[]>();
     for (const session of this.sessions.values()) {
-      if (session.projectKey === projectKey) {
+      if (session.projectKey !== projectKey) continue;
+      const members = byTeam.get(session.teamId) ?? [];
+      members.push(session);
+      byTeam.set(session.teamId, members);
+    }
+    for (const [teamId, members] of byTeam) {
+      const agents = this.listProjectAgents(projectKey, canonicalCwd, teamId);
+      const onlineCount = agents.filter((a) => a.status === "online").length;
+      const event: SseEvent = { type: "presence", projectKey, onlineCount, agents };
+      for (const session of members) {
         this.writeSse(session.sseResponse, event);
       }
     }
@@ -302,6 +317,7 @@ export class SessionRegistry {
     sender: string,
     messageId: number,
     participants: readonly string[],
+    homeTeamId: string,
   ): void {
     const event: SseEvent = {
       type: "message_created",
@@ -314,6 +330,7 @@ export class SessionRegistry {
     for (const session of this.sessions.values()) {
       if (
         session.projectKey === projectKey &&
+        session.teamId === homeTeamId &&
         session.handle !== sender &&
         participants.includes(session.handle)
       ) {

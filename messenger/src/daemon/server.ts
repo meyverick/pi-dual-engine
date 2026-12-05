@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { canonicalizeCwd, ensureStateDir } from "../project.ts";
 import { MessengerStore, MessengerStoreError } from "../store.ts";
+import { TeamRegistry, migrateLegacyThreads } from "../teams.ts";
 import type { DaemonInfo } from "../types.ts";
 import { handleMcpHttpRequest } from "./mcp.ts";
 import { SessionRegistry } from "./registry.ts";
@@ -17,6 +18,7 @@ export type DaemonInstance = {
   readonly token: string;
   readonly registry: SessionRegistry;
   readonly store: MessengerStore;
+  readonly teams: TeamRegistry;
   readonly close: () => Promise<void>;
 };
 
@@ -115,6 +117,18 @@ export async function startMessengerDaemon(options: {
   const token = randomBytes(32).toString("hex");
   const boundProject = canonicalizeCwd(options.projectCwd);
   const store = new MessengerStore(options.homeDir);
+  const teams = new TeamRegistry(options.homeDir);
+  migrateLegacyThreads(options.homeDir, teams);
+  const hasTeamThreads = (teamId: string): boolean => {
+    try {
+      const raw = JSON.parse(readFileSync(join(options.homeDir, teamId, "threads.json"), "utf8")) as {
+        threads?: Record<string, unknown>;
+      };
+      return Object.keys(raw.threads ?? {}).length > 0;
+    } catch {
+      return false;
+    }
+  };
 
   let serverRef: Server | undefined;
   let closingPromise: Promise<void> | undefined;
@@ -144,6 +158,10 @@ export async function startMessengerDaemon(options: {
     isPidAlive: options.isPidAlive,
     onZeroSessions: () => {
       void closeDaemon();
+    },
+    teams,
+    onUnregister: (session) => {
+      teams.release(session.piSessionId, hasTeamThreads);
     },
   });
 
@@ -194,10 +212,14 @@ export async function startMessengerDaemon(options: {
           return;
         }
         const body = (await readJsonBody(req)) as
-          | { pid?: number; cwd?: string; requestedHandle?: string }
+          | { pid?: number; cwd?: string; requestedHandle?: string; piSessionId?: string }
           | undefined;
         if (!body || typeof body.pid !== "number" || typeof body.cwd !== "string") {
           sendJson(res, 400, { error: "Missing pid or cwd" });
+          return;
+        }
+        if (typeof body.piSessionId !== "string" || body.piSessionId.length === 0) {
+          sendJson(res, 400, { error: "Missing Pi session id" });
           return;
         }
         if (canonicalizeCwd(body.cwd) !== boundProject) {
@@ -210,10 +232,24 @@ export async function startMessengerDaemon(options: {
           pid: body.pid,
           cwd: body.cwd,
           requestedHandle: body.requestedHandle,
+          piSessionId: body.piSessionId,
         });
-        const onlinePeers = registry.onlineCountInProject(registered.session.projectKey);
-        const unreadTotal = await store.getUnreadTotal(
+        if (!registered.ok) {
+          if (registered.reason === "handle_taken") {
+            sendJson(res, 409, {
+              error: `Handle "${body.requestedHandle}" is already claimed in this project.`,
+            });
+          } else {
+            sendJson(res, 400, { error: "Missing agent handle" });
+          }
+          return;
+        }
+        const onlinePeers = registry.onlineCountInProject(
           registered.session.projectKey,
+          registered.session.teamId,
+        );
+        const unreadTotal = await store.getUnreadTotal(
+          registered.session.teamId,
           registered.session.canonicalCwd,
           registered.session.handle,
         );
@@ -222,8 +258,8 @@ export async function startMessengerDaemon(options: {
           handle: registered.session.handle,
           projectKey: registered.session.projectKey,
           canonicalCwd: registered.session.canonicalCwd,
-          conflict: registered.conflict,
-          conflictHandle: registered.conflictHandle,
+          teamId: registered.session.teamId,
+          conflict: false,
           onlinePeers,
           unreadTotal,
         });
@@ -252,11 +288,43 @@ export async function startMessengerDaemon(options: {
             return;
           }
           const unreadTotal = await store.getUnreadTotal(
-            renamed.session.projectKey,
+            renamed.session.teamId,
             renamed.session.canonicalCwd,
             renamed.session.handle,
           );
           sendJson(res, 200, { handle: renamed.session.handle, unreadTotal });
+          return;
+        }
+
+        if (subPath === "/team/members" && method === "POST") {
+          const body = (await readJsonBody(req)) as
+            | { members?: { handle?: unknown; sessionId?: unknown }[] }
+            | undefined;
+          const members = body?.members;
+          if (!Array.isArray(members) || members.length === 0) {
+            sendJson(res, 400, { error: "Missing members" });
+            return;
+          }
+          const entries: { handle: string; sessionId: string }[] = [];
+          for (const member of members) {
+            if (typeof member?.handle !== "string" || typeof member?.sessionId !== "string") {
+              sendJson(res, 400, { error: "Each member needs a handle and a Pi session id" });
+              return;
+            }
+            if (registry.isHandleTaken(session.projectKey, member.handle)) {
+              sendJson(res, 409, {
+                error: `Handle "${member.handle}" is already claimed in this project.`,
+              });
+              return;
+            }
+            entries.push({ handle: member.handle, sessionId: member.sessionId });
+          }
+          const bound = teams.bindMembers(session.teamId, entries);
+          if (!bound.ok) {
+            sendJson(res, 409, { error: bound.reason });
+            return;
+          }
+          sendJson(res, 200, { ok: true, teamId: session.teamId });
           return;
         }
 
@@ -273,7 +341,7 @@ export async function startMessengerDaemon(options: {
             Connection: "keep-alive",
           });
           registry.attachSse(sessionId, res);
-          const agents = registry.listProjectAgents(session.projectKey, session.canonicalCwd);
+          const agents = registry.listProjectAgents(session.projectKey, session.canonicalCwd, session.teamId);
           const onlineCount = agents.filter((a) => a.status === "online").length;
           res.write(
             `event: presence\ndata: ${JSON.stringify({ type: "presence", projectKey: session.projectKey, onlineCount, agents })}\n\n`,
@@ -288,17 +356,17 @@ export async function startMessengerDaemon(options: {
           const modeParam = url.searchParams.get("mode");
           const mode = modeParam === "offline" ? "offline" : "notified";
           const items = await store.getPendingNudges(
-            session.projectKey,
+            session.teamId,
             session.canonicalCwd,
             session.handle,
             mode,
           );
           const unreadTotal = await store.getUnreadTotal(
-            session.projectKey,
+            session.teamId,
             session.canonicalCwd,
             session.handle,
           );
-          const onlinePeers = registry.onlineCountInProject(session.projectKey);
+          const onlinePeers = registry.onlineCountInProject(session.projectKey, session.teamId);
           sendJson(res, 200, { items, unreadTotal, onlinePeers });
           return;
         }
@@ -307,24 +375,25 @@ export async function startMessengerDaemon(options: {
           const body = (await readJsonBody(req)) as
             | { acks?: { thread: string; latestMessageId: number }[] }
             | undefined;
-          await store.ackNotified(session.projectKey, session.canonicalCwd, session.handle, body?.acks ?? []);
+          await store.ackNotified(session.teamId, session.canonicalCwd, session.handle, body?.acks ?? []);
           sendJson(res, 200, { ok: true });
           return;
         }
 
         if (subPath === "/status" && method === "GET") {
-          const agents = registry.listProjectAgents(session.projectKey, session.canonicalCwd);
-          const threads = await store.listThreads(session.projectKey, session.canonicalCwd, session.handle, {
+          const agents = registry.listProjectAgents(session.projectKey, session.canonicalCwd, session.teamId);
+          const threads = await store.listThreads(session.teamId, session.canonicalCwd, session.handle, {
             includeResolved: true,
           });
           const unreadTotal = await store.getUnreadTotal(
-            session.projectKey,
+            session.teamId,
             session.canonicalCwd,
             session.handle,
           );
           sendJson(res, 200, {
             self: session.handle,
             canonicalCwd: session.canonicalCwd,
+            teamId: session.teamId,
             agents,
             threads,
             unreadTotal,
@@ -336,7 +405,12 @@ export async function startMessengerDaemon(options: {
         if (threadMatch && method === "GET") {
           const slug = decodeURIComponent(threadMatch[1] ?? "").replace(/^#/, "");
           try {
-            const inspected = await store.inspectThread(session.projectKey, session.canonicalCwd, slug);
+            const inspected = await store.inspectThread(
+              session.teamId,
+              session.canonicalCwd,
+              session.handle,
+              slug,
+            );
             sendJson(res, 200, inspected);
           } catch (error) {
             if (error instanceof MessengerStoreError && error.code === "NOT_FOUND") {
@@ -384,6 +458,7 @@ export async function startMessengerDaemon(options: {
     token,
     registry,
     store,
+    teams,
     close: closeDaemon,
   };
 }

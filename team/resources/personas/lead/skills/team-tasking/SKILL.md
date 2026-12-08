@@ -1,50 +1,50 @@
 ---
 name: team-tasking
-description: Delegate exactly one validated OpenSpec change to exactly one online specialist through the unified team MCP server, then verify completion. Use when a change is validated and its owner specialist is already spawned. Do NOT use to spawn or despawn specialists (the lead owns lifecycle), sequence dependency waves, dispatch multiple changes, author personas (use team-authoring), or audit staffing gaps (use team-staffing).
+description: Delegate one bounded task to one online specialist through the unified team MCP server, yield the turn for async wakeup, and independently verify completion. Use when a task brief is clear and its owner specialist is already spawned. Do NOT use to spawn or despawn specialists (the lead owns lifecycle), sequence dependency waves, dispatch multiple tasks, author personas (use team-authoring), or audit staffing gaps (use team-staffing).
 ---
 
 # Team Tasking (`team-tasking`)
 
-Applies one validated OpenSpec change through one specialist conversation, run by the lead.
+Delegates one bounded task through one specialist conversation, run by the lead.
 
-**Boundary**: The lead owns specialist lifecycle. This skill assumes the specialist is already online, handles exactly one change, and never sequences dependency waves.
+**Boundary**: The lead owns specialist lifecycle. This skill assumes the specialist is already online, handles exactly one task, and never sequences dependency waves.
 
 ---
 
 ## Workflow
 
-1. **Validate the Change**
-   - Run `openspec validate "<change-id>"` and stop if it reports errors.
-   - Run `openspec status --change "<change-id>" --json` and confirm the change exists.
-   - Run `openspec instructions apply --change "<change-id>" --json` and confirm tasks are pending. If none remain, report completion and stop.
+1. **Confirm the Task Brief**
+   - Verify the task has one clear goal, concrete acceptance criteria, explicit scope boundaries (allowed paths and forbidden actions such as commit, push, out-of-scope edits, or lead-reserved steps), and concrete verification checks.
+   - If the brief is ambiguous or missing required boundaries or checks, stop and ask for clarification without sending any message.
 
 2. **Confirm the Specialist**
    - Call `mcp__team__list_agents()` and find `@<slug>`.
-   - If it is missing or invalid, stop and report the diagnostics.
+   - If it is missing or has validation diagnostics, stop and report the diagnostics.
    - If `status` is not `online`, stop and report that the lead must spawn it first.
-   - Call `mcp__team__get_agent_profile({ slug: "<slug>" })` to confirm the role and skills fit the change.
+   - Call `mcp__team__get_agent_profile({ slug: "<slug>" })` to confirm the role and skills fit the task.
 
-3. **Send One Task Conversation**
-   - Call `mcp__team__send_message({ to: ["<slug>"], topic: "apply-<change-id>", body: "..." })` with:
-     - Exact workflow to execute: `openspec-apply-change <change-id>`
-     - The change's scope plus any shared contract or online peer handles
-     - Scope boundaries: the paths the specialist may touch, and the actions it must not take (commit, push, archive, or any check the lead reserves for itself)
-     - Verification expectation: run the workspace checks before marking tasks complete
-     - Reporting expectation: reply in `#apply-<change-id>` and keep every message in that one conversation, with a completion summary, verification results, or blockers
+3. **Dispatch One Task Conversation and Yield Turn**
+   - Call `mcp__team__send_message({ to: ["<slug>"], topic: "<task-slug>", body: "..." })` with:
+     - The task goal, acceptance criteria, and any workflow instructions or shared contracts to follow
+     - Scope boundaries: the paths the specialist may touch and the actions it must not take
+     - Verification expectation: the concrete checks to run before reporting completion
+     - Reporting expectation: reply in this same conversation with a completion summary, verification results, or blockers
+   - Capture the exact `conversation` slug returned by `mcp__team__send_message` (topics are normalized to lowercase kebab-case and truncated to 64 characters).
+   - **End your turn after dispatching** (the lead may dispatch other unblocked parallel tasks before ending its turn). Never poll `read_messages`, poll `list_agents`, or sleep — `pi-team` wakes you automatically with a `[team]` nudge when a reply arrives.
 
 4. **Verify the Result**
-   - When the reply arrives, call `mcp__team__read_messages({ conversation: "apply-<change-id>" })`.
-   - Re-run `openspec instructions apply --change "<change-id>" --json` and confirm all tasks are complete.
-   - Re-run the workspace checks yourself and review the diff against the change's scope; the specialist's report is not proof.
-   - If tasks remain or blockers were reported, relay them to the user; do not silently retry.
-   - Once every task is complete, stop. `openspec-verify-change` is a separate pre-archive workflow for the lead; this skill never starts it.
-   - Report the outcome and leave the specialist running. The lead despawns it once it has no further work.
+   - When the reply arrives, call `mcp__team__read_messages({ conversation: "<conversation>" })`. If `has_more` is true, paginate with `after_id: next_after_id` until all messages are read.
+   - If the specialist asks a clarifying question within lead authority, answer concisely in the same conversation and end your turn.
+   - Once the specialist reports completion, re-run the workspace/task checks yourself and inspect the diff against the task's scope; the specialist's report is not proof.
+   - If checks or scope boundaries fail on the first verification pass, send **one** concrete failure report (exact failing output or out-of-scope files) back in the same conversation and end your turn for a single bounded fix round.
+   - If a second verification pass fails, work remains incomplete, or blockers are reported, relay the state to the user; do not retry further.
+   - Once verified complete, report the outcome and leave the specialist running. The lead despawns it once it has no further work.
 
 ---
 
 ## Gotchas
 
-- Messaging a `not_spawned` specialist fails fast; spawn it first.
-- Never open a second conversation for the same change; continue `apply-<change-id>`.
+- Messaging a `not_spawned` specialist fails fast; stop and let the lead spawn it first.
+- Never open a second conversation for the same task; always continue the captured `conversation` slug.
 - No empty acknowledgments: reply only with a decision, blocker, or completion.
-- A silent worker is not a finished worker. Check its `activity` with `mcp__team__list_agents()` and read the conversation; if it is still `working`, wait, and if it is stuck or idle without a reply, relay that to the user and leave the despawn decision to the lead. Never resend the task.
+- A silent worker is not a finished worker. Check its `activity` with `mcp__team__list_agents()` and read the conversation; if it is still `working`, wait, and if it is stuck or `idle` without a reply, relay that to the user and leave the despawn decision to the lead. Never resend the task.

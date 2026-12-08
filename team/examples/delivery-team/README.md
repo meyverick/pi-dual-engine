@@ -15,7 +15,7 @@ Copy-ready `.agents/` starter library demonstrating the 4-stage customer deliver
   - `pi --lead` persona — Coordinator identity that runs the discover, staff, task, verify, and despawn loop.
   - `/skill:team-authoring` — Approval-gated roster authoring and upgrades.
   - `/skill:team-staffing` — Read-only roster audit producing Ready / Needs Upgrade / Missing Role.
-  - `/skill:team-tasking` — Applies one validated change to one online specialist, then verifies it.
+  - `/skill:team-tasking` — Delegates one bounded task to one online specialist, then verifies completion.
 
 ## Quick Start
 

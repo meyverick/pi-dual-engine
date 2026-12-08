@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-08
+
 ### Added
 - `pi-sidekick`: lead-session actions in the Sessions view ("New Lead Session" beside `+`, "Start as Lead" on every session row), shown only when `pi-team` is installed, backed by per-terminal launch-mode tracking that keeps one terminal per session file and explains a mode mismatch instead of opening a duplicate.
 - Optional `metadata` mapping in `./.agents/<slug>/AGENTS.md` frontmatter supporting strictly validated `model` (`<provider>/<model>`) and `thinking` (`off | minimal | low | medium | high | xhigh | max`) fields used automatically when spawning specialists.
@@ -20,10 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **BREAKING**: Merge `pi-messenger` (`modules/messenger`) into `pi-team` (`modules/team`) and remove `modules/messenger`, retiring the detached per-project messenger daemon, `<project>/.pi/messenger/` on-disk mailboxes, `teams.json` registry, and separate `messenger` MCP server.
 - **BREAKING**: Retire standalone foreground persona flags and commands (`pi --agent <slug>`, `/agent`, `/agent off`, `/agent add`, `/messenger`, and the standalone stdio `dist/mcp.js` server) in favor of classic `pi` orchestration with `spawn_agent`, `despawn_agent`, and `/team`.
+- **BREAKING**: Make `team-tasking` and all packaged `pi-team` resources 100% methodology-agnostic (zero OpenSpec mentions); `team-tasking` delegates one bounded task to one online specialist, yields the turn for async `[team]` wakeup, paginates `read_messages`, and runs at most one bounded verification-fix round on failure.
 - Update the coordinator skill suite for unified `pi-team`: `team-member-creation` is renamed `team-authoring`, `team-dispatch` is narrowed into `team-tasking`, and `team-staffing` leaves `examples/delivery-team/`. The `team-authoring`, `team-staffing`, and `team-tasking` skills ship inside the `lead` persona, which is reconciled into a project's `./.agents/lead/` on every trusted main session and discovered only in `--lead` sessions; the suite is project-owned and remains after `pi-team` is uninstalled.
 - Simplify `examples/delivery-team/` to the `backend`/`frontend` personas plus the OpenSpec-specific `team-propose` skill.
 - `lead` is now an alias for the foreground session in every session, alongside `main`: `send_message`, `get_agent_profile`, and `/team` accept either, `list_agents` shows the foreground row once with the other alias annotated and no separate `lead` roster entry in a plain session, and `spawn_agent("lead")` is still rejected. Shipped skills, the example team, and project personas now address the coordinator as `@lead`.
-- Polish the lead persona's resources: `team-staffing` no longer points at the example-only `team-propose` skill or assumes a classic session, `team-tasking` now prompts for scope boundaries, requires independent re-verification, and covers silent or stalled workers, the coordinator is called the lead instead of `@main` where it acts, `lead` is documented as a reserved slug in `team-authoring`, and the redundant Skill Pointers section is dropped from the persona.
+- Audit and harden all packaged `lead` persona resources (`AGENTS.md`, `team-authoring`, `team-staffing`, `team-tasking`, and `references/`): dependency-ordered operating loop, explicit async turn-yield and session ephemerality, non-customizable managed-tree descendant protection, reserved `skills` slug, YAML quoting and silent-skip traps, `metadata` selection guidance, shared `./.agents/skills/` staffing checks, and standardized `mcp__team__*({ ... })` signatures.
 
 ### Fixed
 - Reset any local drift in the managed `./.agents/lead/` folder at session start: compare the on-disk tree (hash v2 over files, directories, symlinks, and other entries, ignoring `.DS_Store`, `Thumbs.db`, and `desktop.ini`) with the package source and replace on difference with one `pi-team: reset managed <name> (local edits discarded)` notice. Package updates over unmodified content refresh quietly, legacy `schema: 1` markers refresh once without a notice, and managed folders are package-owned (a customized skill belongs under a different name).

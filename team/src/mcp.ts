@@ -92,7 +92,7 @@ export function createTeamMcpServer(serverRole: TeamSessionRole, deps: TeamMcpDe
     .map((handle) => `@${handle}`)
     .join(", ");
   const server = new McpServer(
-    { name: "pi-team", version: "0.2.0" },
+    { name: "pi-team", version: "0.3.0" },
     {
       instructions:
         "Unified team catalog, specialist worker spawning, and lean async messaging for Pi. " +

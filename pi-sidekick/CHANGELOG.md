@@ -7,8 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
 ### Added
 
+- Lead-session actions in the Sessions view: "New Lead Session" (`$(organization)`) beside `+` to launch `pi --lead`, and "Start as Lead" in every session row's context menu to resume with `--session <file> --lead`, shown automatically while `@meyverick/pi-team` is installed in global or workspace Pi settings.
+- Per-terminal launch-mode tracking keeps one terminal per session file and explains a `plain` vs `lead` mode mismatch instead of opening a duplicate tab.
 - Linked sessions nest under their parent in the Sessions view, newest first,
   with orphans at the top level carrying an orphan badge; cycles and
   self-references terminate with each session rendered once.

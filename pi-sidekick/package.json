@@ -2,7 +2,7 @@
   "name": "pi-sidekick",
   "displayName": "Pi Sidekick",
   "description": "Session and extension sidebar for the pi coding agent",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "meyverick",
   "license": "MIT",
   "repository": {

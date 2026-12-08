@@ -1,185 +1,167 @@
-import { rmSync } from "node:fs";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
-import type { TeamController } from "./controller.ts";
-import { discoverProjectAgents, resolveAgentResult } from "./roster.ts";
-import { createLinkedSessionFile } from "./sessions.ts";
-import { TEAM_AGENT_ENTRY_TYPE } from "./state.ts";
+import { ConversationStoreError } from "./conversations.ts";
+import type { TeamRuntimeController } from "./hooks.ts";
+import { resolveHandle, scanTeamRoster } from "./roster.ts";
 
-export type MemberAddPayload = {
-  readonly members: readonly { readonly handle: string; readonly sessionId: string }[];
-  done?: Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }>;
-};
-
-export function registerAgentCommand(pi: ExtensionAPI, controller: TeamController): void {
-  async function handleAdd(slugs: string[], ctx: ExtensionCommandContext): Promise<void> {
-    const notify = (message: string, type: "info" | "error") => {
-      if (ctx.hasUI) ctx.ui.notify(message, type);
-      else console[type === "error" ? "error" : "log"](message);
-    };
-    if (slugs.length === 0) {
-      notify("Usage: /agent add <slug> [<slug> ...] — create unstarted teammate sessions.", "error");
-      return;
-    }
-    if (!controller.activeAgent) {
-      notify(
-        "/agent add requires an active agent. Start or switch to one first with /agent <slug>.",
-        "error",
-      );
-      return;
-    }
-    const currentFile = ctx.sessionManager.getSessionFile();
-    if (!currentFile) {
-      notify("/agent add requires a persisted session. It cannot run with --no-session.", "error");
-      return;
-    }
-    for (const slug of slugs) {
-      const checked = resolveAgentResult(ctx.cwd, slug);
-      if (!checked.ok) {
-        const available = discoverProjectAgents(ctx.cwd);
-        const list = available.length > 0 ? available.map((s) => `@${s}`).join(", ") : "(none)";
-        notify(
-          checked.reason === "invalid_frontmatter"
-            ? `Invalid AGENTS.md frontmatter for agent "${slug}": ${checked.errors.join("; ")}`
-            : `Unknown agent "${slug}". Available agents: ${list}`,
-          "error",
-        );
-        return;
-      }
-    }
-
-    const created: { file: string; sessionId: string }[] = [];
-    try {
-      for (const slug of slugs) {
-        created.push(
-          createLinkedSessionFile({
-            cwd: ctx.cwd,
-            sessionDir: ctx.sessionManager.getSessionDir(),
-            parentSessionFile: currentFile,
-            slug: slug.toLowerCase(),
-          }),
-        );
-      }
-    } catch (error) {
-      for (const c of created) rmSync(c.file, { force: true });
-      notify(
-        `Failed to create linked session: ${error instanceof Error ? error.message : String(error)}`,
-        "error",
-      );
-      return;
-    }
-
-    const payload: {
-      readonly members: readonly { readonly handle: string; readonly sessionId: string }[];
-      done?: Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }>;
-    } = { members: created.map((c, i) => ({ handle: slugs[i] as string, sessionId: c.sessionId })) };
-    pi.events.emit("messenger:member-add", payload);
-    if (payload.done === undefined) {
-      notify(
-        created
-          .map(
-            (c) => `Created @${slugs[created.indexOf(c)]} as ${c.file}; resume with: pi --session ${c.file}`,
-          )
-          .join("\n") + "\n(Messenger is not loaded, so no team was formed — persona-only children.)",
-        "info",
-      );
-      return;
-    }
-    const bound = await payload.done;
-    if (!bound.ok) {
-      for (const c of created) rmSync(c.file, { force: true });
-      notify(`Could not link teammates: ${bound.error}`, "error");
-      return;
-    }
-    notify(
-      created
-        .map((c) => `Created @${slugs[created.indexOf(c)]} as ${c.file}; resume with: pi --session ${c.file}`)
-        .join("\n") + "\nTeammates are linked to this session's team.",
-      "info",
-    );
-  }
-
-  pi.registerCommand("agent", {
+export function registerTeamCommand(pi: ExtensionAPI, controller: TeamRuntimeController): void {
+  pi.registerCommand("team", {
     description:
-      "Inspect or switch active project agent persona (/agent, /agent <slug>, /agent off, /agent add <slug...>)",
+      "Inspect specialist catalog, spawned agents, and conversations (/team, /team chat <conversation>, /team despawn <handle>)",
     getArgumentCompletions(prefix: string): AutocompleteItem[] | null {
-      const trimmed = prefix.trim().toLowerCase();
-      const cwd = controller.sessionCwd ?? process.cwd();
-      const candidates = ["off", "add", ...discoverProjectAgents(cwd)];
-      const items = candidates
-        .filter((item) => item.startsWith(trimmed))
-        .map((value) => ({
-          value,
-          label: value,
-          description:
-            value === "off"
-              ? "Clear active agent persona"
-              : value === "add"
-                ? "Create teammate sessions"
-                : "Switch to agent persona",
-        }));
+      const trimmedLeft = prefix.replace(/^\s+/, "");
+      const lower = trimmedLeft.toLowerCase();
+      const hub = controller.hub;
+
+      if (lower.startsWith("chat ")) {
+        const partial = trimmedLeft.slice(5).trim().replace(/^#/, "").toLowerCase();
+        const foregroundHandle = hub?.foregroundHandle ?? "main";
+        const convs = hub?.conversations.inspectAllConversations(foregroundHandle) ?? [];
+        const items = convs
+          .filter((c) => c.conversation.startsWith(partial))
+          .map((c) => ({
+            value: `chat ${c.conversation}`,
+            label: `chat #${c.conversation}`,
+            description: `${c.messageCount} msg(s), ${c.unreadCount} unread`,
+          }));
+        return items.length > 0 ? items : null;
+      }
+
+      if (lower.startsWith("despawn ")) {
+        const partial = trimmedLeft.slice(8).trim().replace(/^@/, "").toLowerCase();
+        const running = hub?.workers.listReadySnapshots() ?? [];
+        const items = running
+          .filter((w) => w.handle.startsWith(partial))
+          .map((w) => ({
+            value: `despawn ${w.handle}`,
+            label: `despawn @${w.handle}`,
+            description: `Stop running specialist (${w.activity})`,
+          }));
+        return items.length > 0 ? items : null;
+      }
+
+      const subcommands: { value: string; description: string }[] = [
+        { value: "chat", description: "View conversation history without advancing LLM cursors" },
+        { value: "despawn", description: "Stop a running spawned specialist" },
+      ];
+      const items = subcommands
+        .filter((s) => s.value.startsWith(lower))
+        .map((s) => ({ value: s.value, label: s.value, description: s.description }));
       return items.length > 0 ? items : null;
     },
-    async handler(args, ctx) {
-      const arg = args.trim();
-      if (!arg) {
-        const available = discoverProjectAgents(ctx.cwd);
-        const active = controller.activeAgent;
+
+    async handler(args, ctx: ExtensionCommandContext) {
+      const notify = (message: string, type: "info" | "error") => {
+        if (ctx.hasUI) ctx.ui.notify(message, type);
+        else console[type === "error" ? "error" : "log"](message);
+      };
+
+      const hub = controller.hub;
+      if (!hub) {
+        notify("Team hub is not running in this session.", "error");
+        return;
+      }
+
+      const trimmed = args.trim();
+      if (!trimmed) {
+        const scan = scanTeamRoster(ctx.cwd);
+        const liveMap = hub.listLiveAgents();
+        const runningWorkers = hub.workers.listReadySnapshots();
+        const convs = hub.conversations.inspectAllConversations(hub.foregroundHandle);
+
+        const runningText =
+          runningWorkers.length > 0
+            ? runningWorkers.map((w) => `@${w.handle} [${w.activity}]`).join(", ")
+            : "(none)";
+
+        const catalogText =
+          scan.agents.length > 0
+            ? scan.agents
+                .map((a) => {
+                  const live = liveMap.get(a.slug);
+                  return `@${a.slug} (${live ? `online/${live.activity}` : "not_spawned"})`;
+                })
+                .join(", ")
+            : "(none in ./.agents/)";
+
+        const convText =
+          convs.length > 0
+            ? convs
+                .map((c) => `#${c.conversation} (${c.unreadCount} unread, ${c.messageCount} total)`)
+                .join(", ")
+            : "(none)";
+
         const lines = [
-          active
-            ? `Active agent: @${active.slug} (AGENTS.md${active.skillsDir ? ", skills/" : ""})`
-            : "Active agent: (none)",
-          `Project agents: ${available.length > 0 ? available.map((s) => `@${s}`).join(", ") : "(none in ./.agents/)"}`,
+          `Spawned agents: ${runningText}`,
+          `Catalog (./.agents/): ${catalogText}`,
+          `Conversations: ${convText}`,
         ];
-        if (ctx.hasUI) {
-          ctx.ui.notify(lines.join("\n"), "info");
-        } else {
-          console.log(lines.join("\n"));
+
+        if (scan.diagnostics.length > 0) {
+          lines.push(
+            `Diagnostics: ${scan.diagnostics.map((d) => `${d.slug} (${d.errors.join("; ")})`).join(", ")}`,
+          );
+        }
+
+        notify(lines.join("\n"), "info");
+        return;
+      }
+
+      const [sub, ...rest] = trimmed.split(/\s+/);
+      const subLower = sub?.toLowerCase();
+
+      if (subLower === "chat") {
+        const target = rest.join(" ").trim();
+        if (!target) {
+          notify("Usage: /team chat <conversation>", "error");
+          return;
+        }
+        try {
+          const inspected = hub.conversations.inspectConversation(target);
+          const header = `#${inspected.conversation} (${inspected.participants.map((p) => `@${p}`).join(", ")})`;
+          const msgLines =
+            inspected.messages.length > 0
+              ? inspected.messages.map((m) => `[#${m.id}] @${m.sender}: ${m.body}`)
+              : ["(no messages)"];
+          notify([header, ...msgLines].join("\n"), "info");
+        } catch (error) {
+          const msg =
+            error instanceof ConversationStoreError
+              ? error.message
+              : error instanceof Error
+                ? error.message
+                : String(error);
+          notify(msg, "error");
         }
         return;
       }
 
-      if (arg.toLowerCase() === "off") {
-        pi.appendEntry(TEAM_AGENT_ENTRY_TYPE, { slug: null });
-        if (ctx.hasUI) {
-          ctx.ui.notify("Cleared agent persona. Reloading session...", "info");
+      if (subLower === "despawn") {
+        const rawHandle = rest[0]?.trim() ?? "";
+        if (!rawHandle || rest.length > 1) {
+          notify("Usage: /team despawn <handle>", "error");
+          return;
         }
-        await ctx.reload();
-        return;
-      }
-
-      const [sub, ...rest] = arg.split(/\s+/);
-      if (sub?.toLowerCase() === "add") {
-        await handleAdd(rest, ctx);
-        return;
-      }
-
-      const result = resolveAgentResult(ctx.cwd, arg);
-      if (!result.ok) {
-        let message: string;
-        if (result.reason === "invalid_frontmatter") {
-          message = `Invalid AGENTS.md frontmatter for agent "${arg}": ${result.errors.join("; ")}`;
-        } else {
-          const available = discoverProjectAgents(ctx.cwd);
-          const list = available.length > 0 ? available.map((s) => `@${s}`).join(", ") : "(none)";
-          message = `Unknown agent "${arg}". Available agents: ${list}`;
+        const handle = resolveHandle(hub.foregroundHandle, rawHandle);
+        if (handle === hub.foregroundHandle) {
+          notify(`Cannot despawn @${handle}.`, "error");
+          return;
         }
-        if (ctx.hasUI) {
-          ctx.ui.notify(message, "error");
-        } else {
-          console.error(message);
+        if (!hub.workers.hasHandle(handle)) {
+          notify(`Agent "@${handle}" is not currently spawned.`, "error");
+          return;
+        }
+        try {
+          await hub.workers.despawnWorker(handle);
+          controller.refreshFooter(ctx);
+          notify(`Despawned @${handle}.`, "info");
+        } catch (error) {
+          notify(error instanceof Error ? error.message : String(error), "error");
         }
         return;
       }
 
-      const persona = result.persona;
-      pi.appendEntry(TEAM_AGENT_ENTRY_TYPE, { slug: persona.slug });
-      pi.events.emit("agent:identity", { handle: persona.slug });
-      if (ctx.hasUI) {
-        ctx.ui.notify(`Switching to @${persona.slug}. Reloading session...`, "info");
-      }
-      await ctx.reload();
-      return;
+      notify("Usage: /team | /team chat <conversation> | /team despawn <handle>", "error");
     },
   });
 }

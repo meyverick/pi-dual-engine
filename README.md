@@ -6,23 +6,23 @@ This directory is the single codebase submodule: it holds the application source
 
 ## Packages
 
-| Package      | What it is                                                                                                                                 |
+| Package | What it is |
 |--------------|--------------------------------------------------------------------------------------------------------------------------------------------|
-| `messenger/`   | `messenger` (npm `pi-messenger`), a TypeScript pi extension and shared loopback MCP daemon for project-scoped inter-agent discussions. |
-| `team/`        | `team` (npm `pi-team`), a minimal project-local agent persona loader (`--agent <slug>`) stacking `./.agents/<slug>/AGENTS.md` and `skills/`. |
-
-## Why it exists
-
-Caveman and Headroom both compress agent context and both recover originals by handle. Run side by side without a coordinator they expose two retrieval tools, own two unrelated stores, and compete for the same bytes and port. `dual-engine` makes exactly one engine own any given byte, keeps a single model-visible recovery tool, and degrades honestly when one engine is missing.
+| `pi-sidekick/` | `pi-sidekick`, a thin VS Code sidebar for managing Pi sessions, child runs, packages, and configuration files. |
+| `team/` | `team` (npm `pi-team`), a unified specialist agent library (`.agents/`), background RPC worker spawner, and in-memory MCP discussion hub for Pi. |
 
 ## Working here
 
 Everything runs through `bun`, from this directory:
 
-- `bun run --cwd messenger check` runs format, lint, unit tests, and build.
-- `bun run --cwd team check` runs format, lint, unit tests, and build.
-- `bun scripts/check.ts` runs the six-slot gate; add `--quick` to skip the clean-clone sandbox and the headless smoke test.
+- `bun run --cwd team check` runs format, lint, unit tests, and build for `pi-team`.
+- `bun scripts/check.ts` runs the six-slot module gate across every package; add `--quick` to skip the clean-clone sandbox and the headless smoke test.
 
 ## Documentation
 
 - [Module wiki](wiki/index.md) walks from install to internals.
+- [pi-team internals](team/wiki/index.md) covers specialist frontmatter metadata, the unified `team` MCP server, and RPC worker lifecycle.
+
+## Support the Tools That Make This Possible
+
+Support the upstream open-source ecosystem via thanks.dev, and see root `CONTRIBUTING.md` and `DEPENDENCIES.md` once published for contribution and dependency funding details.

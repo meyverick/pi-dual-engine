@@ -1,86 +1,170 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseAndValidateAgentFrontmatter } from "../src/frontmatter.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PACKAGE_ROOT = resolve(__dirname, "..");
-const SKILL_DIR = join(PACKAGE_ROOT, "skills", "team-member-creation");
-const SKILL_MD_PATH = join(SKILL_DIR, "SKILL.md");
-const REFERENCES_DIR = join(SKILL_DIR, "references");
+const SKILLS_ROOT = join(PACKAGE_ROOT, "resources", "personas", "lead", "skills");
 
-describe("bundled team-member-creation skill", () => {
-  test("package.json declares ./skills in pi manifest", () => {
+const COMMON_FORBIDDEN = [
+  /\/Users\//,
+  /C:\\/,
+  /~\/\.pi\//,
+  /~\/\.claude\//,
+  /\.self\b/,
+  /\bskill-authoring-vision\b/,
+  /\bbun\b/i,
+  /\bbiome\b/i,
+  /\bmacos\b/i,
+  /\bpi-messenger\b/i,
+  /\bmcp__messenger__/,
+  /\bmcp__team__list_team\b/,
+  /--agent\b/,
+];
+
+type ManagedSkillExpectation = {
+  readonly name: string;
+  readonly forbidden: RegExp[];
+  readonly bodyIncludes: string[];
+  readonly bodyExcludes?: string[];
+};
+
+const COORDINATOR_SKILLS: ManagedSkillExpectation[] = [
+  {
+    name: "team-authoring",
+    forbidden: [...COMMON_FORBIDDEN, /\bopenspec\b/i],
+    bodyIncludes: [
+      "Interactive Approval",
+      "Direct Roster Ownership",
+      "Managed Folders Read-Only",
+      ".pi-team-managed.json",
+      "mcp__team__list_agents()",
+      "mcp__team__get_agent_profile(slug)",
+      "metadata.model",
+      "metadata.thinking",
+      "Managed Folder Edit Is Reset",
+    ],
+  },
+  {
+    name: "team-staffing",
+    forbidden: COMMON_FORBIDDEN,
+    bodyIncludes: [
+      "mcp__team__list_agents()",
+      "mcp__team__get_agent_profile(slug)",
+      "Ready",
+      "Needs Upgrade",
+      "Missing Role",
+      "team-authoring",
+      "launch: foreground",
+      "## Gotchas",
+    ],
+  },
+  {
+    name: "team-tasking",
+    forbidden: COMMON_FORBIDDEN,
+    bodyIncludes: [
+      "openspec validate",
+      "openspec-apply-change <change-id>",
+      "openspec-verify-change",
+      "mcp__team__list_agents()",
+      "mcp__team__send_message",
+      "mcp__team__read_messages",
+    ],
+    bodyExcludes: ["mcp__team__spawn_agent", "mcp__team__despawn_agent"],
+  },
+];
+
+function skillDir(name: string): string {
+  return join(SKILLS_ROOT, name);
+}
+
+function referenceFiles(name: string): string[] {
+  const dir = join(skillDir(name), "references");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((entry) => entry.endsWith(".md"))
+    .map((entry) => `references/${entry}`)
+    .sort();
+}
+
+describe("managed team skill suite", () => {
+  test("the source tree ships exactly the managed suite", () => {
+    const onDisk = readdirSync(SKILLS_ROOT, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort();
+    expect(onDisk).toEqual(COORDINATOR_SKILLS.map((skill) => skill.name).sort());
+  });
+
+  test("the package manifest no longer declares package skills", () => {
     const pkg = JSON.parse(readFileSync(join(PACKAGE_ROOT, "package.json"), "utf8")) as {
       pi?: { extensions?: string[]; skills?: string[] };
     };
-    expect(pkg.pi?.skills).toContain("./skills");
+    expect(pkg.pi?.extensions).toContain("./dist/index.js");
+    expect(pkg.pi?.skills).toBeUndefined();
   });
 
-  test("SKILL.md satisfies strict frontmatter, trigger boundaries, and <450-line ceiling", () => {
-    const raw = readFileSync(SKILL_MD_PATH, "utf8");
-    const lines = raw.split(/\r?\n/);
-    expect(lines.length).toBeLessThan(450);
+  for (const skill of COORDINATOR_SKILLS) {
+    test(`${skill.name}: strict frontmatter, density, portability, and workflow contract`, () => {
+      const skillPath = join(skillDir(skill.name), "SKILL.md");
+      const raw = readFileSync(skillPath, "utf8");
+      expect(raw.split(/\r?\n/).length).toBeLessThan(450);
 
-    const parsed = parseAndValidateAgentFrontmatter(raw);
-    expect(parsed.ok).toBe(true);
-    if (!parsed.ok) return;
+      const parsed = parseAndValidateAgentFrontmatter(raw);
+      expect(parsed.ok).toBe(true);
+      if (!parsed.ok) return;
 
-    expect(parsed.frontmatter.name).toBe("team-member-creation");
-    expect(parsed.frontmatter.description).toContain("Use when");
-    expect(parsed.frontmatter.description).toContain("Do NOT use");
-    expect(parsed.body).toContain("Interactive Approval");
-    expect(parsed.body).toContain("Direct Roster Ownership");
-    expect(parsed.body).toContain("mcp__team__list_team()");
-    expect(parsed.body).toContain("mcp__team__get_agent_profile(slug)");
-  });
+      expect(parsed.frontmatter.name).toBe(skill.name);
+      expect(parsed.frontmatter.description.length).toBeLessThanOrEqual(1024);
+      expect(parsed.frontmatter.description).toContain("Do NOT use");
 
-  test("all progressive-disclosure references exist with zero orphans and stay project- and language-agnostic", () => {
-    const skillRaw = readFileSync(SKILL_MD_PATH, "utf8");
-    const referenced = new Set<string>();
-    for (const match of skillRaw.matchAll(/`(references\/[a-z0-9-]+\.md)`/g)) {
-      if (match[1]) referenced.add(match[1]);
-    }
-    expect(referenced.size).toBeGreaterThanOrEqual(2);
-
-    const onDisk = readdirSync(REFERENCES_DIR)
-      .filter((name) => name.endsWith(".md"))
-      .map((name) => `references/${name}`)
-      .sort();
-
-    expect([...referenced].sort()).toEqual(onDisk);
-
-    const forbiddenPatterns = [
-      /\/Users\//,
-      /C:\\/,
-      /~\/\.pi\//,
-      /~\/\.claude\//,
-      /\.self\b/,
-      /\bskill-authoring-vision\b/,
-      /\bbun\b/i,
-      /\bbiome\b/i,
-      /\bopenspec\b/i,
-      /\bmacos\b/i,
-    ];
-    for (const relPath of ["SKILL.md", ...onDisk]) {
-      const fullPath = join(SKILL_DIR, relPath);
-      expect(existsSync(fullPath)).toBe(true);
-      const content = readFileSync(fullPath, "utf8");
-      for (const pattern of forbiddenPatterns) {
-        expect(pattern.test(content)).toBe(false);
+      for (const expected of skill.bodyIncludes) {
+        expect(parsed.body).toContain(expected);
       }
-    }
-  });
+      for (const excluded of skill.bodyExcludes ?? []) {
+        expect(parsed.body).not.toContain(excluded);
+      }
 
-  test("embedded persona template in references/agent-blueprint.md passes strict frontmatter validation", () => {
-    const blueprint = readFileSync(join(REFERENCES_DIR, "agent-blueprint.md"), "utf8");
+      for (const pattern of skill.forbidden) {
+        expect(pattern.test(raw)).toBe(false);
+      }
+    });
+
+    test(`${skill.name}: every progressive-disclosure reference resolves with zero orphans`, () => {
+      const raw = readFileSync(join(skillDir(skill.name), "SKILL.md"), "utf8");
+      const referenced = new Set<string>();
+      for (const match of raw.matchAll(/`(references\/[a-z0-9-]+\.md)`/g)) {
+        if (match[1]) referenced.add(match[1]);
+      }
+      expect([...referenced].sort()).toEqual(referenceFiles(skill.name));
+
+      for (const relativePath of referenceFiles(skill.name)) {
+        const content = readFileSync(join(skillDir(skill.name), relativePath), "utf8");
+        for (const pattern of skill.forbidden) {
+          if (pattern.source === "\\bopenspec\\b") continue;
+          expect(pattern.test(content)).toBe(false);
+        }
+      }
+    });
+  }
+
+  test("embedded persona template in references/agent-blueprint.md passes strict frontmatter + metadata validation", () => {
+    const blueprint = readFileSync(
+      join(skillDir("team-authoring"), "references", "agent-blueprint.md"),
+      "utf8",
+    );
     const match = blueprint.match(/```markdown\n([\s\S]*?)\n```/);
     expect(match?.[1]).toBeDefined();
     const parsed = parseAndValidateAgentFrontmatter(match?.[1] ?? "");
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
     expect(parsed.frontmatter.name).toBe("core-service");
+    expect(parsed.frontmatter.metadata).toEqual({
+      model: "anthropic/claude-sonnet-4-5",
+      thinking: "high",
+    });
     expect(parsed.body).toContain("# Core Service Owner");
   });
 });

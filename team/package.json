@@ -1,23 +1,45 @@
 {
-  "name": "pi-team",
-  "version": "0.1.0",
-  "description": "Minimal project-local agent persona loader (--agent <slug>) stacking ./.agents/<slug>/AGENTS.md and skills/ for Pi.",
+  "name": "@meyverick/pi-team",
+  "version": "0.2.1",
+  "description": "Unified specialist agent catalog (./.agents/), RPC worker spawner, and in-memory MCP team messaging for Pi.",
+  "license": "MIT",
+  "author": "meyverick",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/meyverick/pi-team.git"
+  },
+  "keywords": [
+    "pi-package",
+    "pi",
+    "agents",
+    "mcp",
+    "subagents"
+  ],
+  "files": [
+    "dist",
+    "resources",
+    "examples",
+    "wiki",
+    "README.md",
+    "CONTRIBUTING.md",
+    "DEPENDENCIES.md"
+  ],
+  "main": "./dist/index.js",
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "pi": {
     "extensions": [
       "./dist/index.js"
-    ],
-    "skills": [
-      "./skills"
     ]
   },
   "scripts": {
-    "build:ext": "bun build src/index.ts --target=node --format=esm --outdir dist --external @earendil-works/pi-coding-agent --external @earendil-works/pi-ai --external @earendil-works/pi-tui --external typebox",
-    "build:mcp": "bun build src/mcp-main.ts --target=node --format=esm --outfile dist/mcp.js",
-    "build": "bun run build:ext && bun run build:mcp",
+    "build": "bun build src/index.ts --target=node --format=esm --outdir dist --external @earendil-works/pi-coding-agent --external @earendil-works/pi-ai --external @earendil-works/pi-tui --external typebox",
     "format": "biome format src test scripts",
     "lint": "biome lint src test scripts && tsc --noEmit",
     "test": "bun test",
+    "prepublishOnly": "bun run build",
     "check": "bun run format && bun run lint && bun run test && bun run build"
   },
   "dependencies": {

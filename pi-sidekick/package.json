@@ -52,13 +52,27 @@
         "icon": "$(plus)"
       },
       {
+        "command": "pi.session.newLead",
+        "title": "New Lead Session",
+        "icon": "$(organization)"
+      },
+      {
         "command": "pi.session.open",
         "title": "Open Session"
+      },
+      {
+        "command": "pi.session.openLead",
+        "title": "Start as Lead"
       },
       {
         "command": "pi.session.rename",
         "title": "Rename Session",
         "icon": "$(edit)"
+      },
+      {
+        "command": "pi.session.view",
+        "title": "Open Read-Only Viewer",
+        "icon": "$(eye)"
       },
       {
         "command": "pi.session.delete",
@@ -108,14 +122,19 @@
           "group": "navigation@1"
         },
         {
+          "command": "pi.session.newLead",
+          "when": "view == pi.sessionsView && pi.teamInstalled",
+          "group": "navigation@2"
+        },
+        {
           "command": "pi.self.update",
           "when": "view == pi.sessionsView && pi.piUpdateAvailable",
-          "group": "navigation@2"
+          "group": "navigation@3"
         },
         {
           "command": "pi.updates.refresh",
           "when": "view == pi.sessionsView",
-          "group": "navigation@3"
+          "group": "navigation@4"
         },
         {
           "command": "pi.updates.refresh",
@@ -138,6 +157,16 @@
           "command": "pi.extension.update",
           "when": "view == pi.extensionsView && viewItem == piPackageItemUpdatable",
           "group": "inline"
+        },
+        {
+          "command": "pi.session.view",
+          "when": "view == pi.sessionsView && viewItem == piSessionItem",
+          "group": "0_action"
+        },
+        {
+          "command": "pi.session.openLead",
+          "when": "view == pi.sessionsView && viewItem == piSessionItem && pi.teamInstalled",
+          "group": "0_action"
         },
         {
           "command": "pi.session.rename",

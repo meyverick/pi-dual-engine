@@ -13,6 +13,7 @@ import {
 	type SessionSummaryReader,
 } from "./pi/sessions";
 import { readSettingsFile } from "./pi/settings";
+import { buildSessionTree, collectSessionSubtree } from "./pi/session-tree";
 import type { SessionTerminalManager } from "./terminal-manager";
 import {
 	buildModel,
@@ -51,19 +52,25 @@ function relativeTime(timestamp: number): string {
 }
 
 export class SessionItem extends vscode.TreeItem {
+	readonly isChildSession: boolean;
+	readonly isOrphan: boolean;
 	constructor(
 		readonly summary: SessionSummary,
 		readonly cwd: string,
 		folderName: string,
 		multipleFolders: boolean,
 		hasChildren = false,
+		options: { isChild?: boolean; isOrphan?: boolean } = {},
 	) {
 		super(sessionLabel(summary), hasChildren ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None);
 
+		this.isChildSession = options.isChild ?? !!summary.parentSession;
+		this.isOrphan = options.isOrphan ?? false;
 		const relative = relativeTime(summary.lastActivity);
 		this.id = summary.filePath;
 		this.contextValue = "piSessionItem";
-		this.description = multipleFolders ? `${folderName} · ${relative}` : relative;
+		const base = multipleFolders ? `${folderName} · ${relative}` : relative;
+		this.description = this.isOrphan ? `orphan · ${base}` : base;
 
 		const tooltip = [
 			`ID: ${summary.id}`,
@@ -71,15 +78,25 @@ export class SessionItem extends vscode.TreeItem {
 			`File: ${summary.filePath}`,
 			`Last activity: ${new Date(summary.lastActivity).toLocaleString()}`,
 		];
+		if (summary.parentSession) tooltip.push(`Parent: ${summary.parentSession}`);
+		if (this.isOrphan) tooltip.push("Orphan: parent session not listed");
 		if (summary.preview) tooltip.unshift(`First message: ${summary.preview}`);
 		this.tooltip = tooltip.join("\n");
 
 		this.iconPath = new vscode.ThemeIcon("history");
-		this.command = {
-			command: "pi.session.open",
-			title: "Open Session",
-			arguments: [{ filePath: summary.filePath, label: sessionLabel(summary), cwd }],
-		};
+		if (this.isChildSession) {
+			this.command = {
+				command: "pi.session.view",
+				title: "Open Session Viewer",
+				arguments: [{ filePath: summary.filePath, label: sessionLabel(summary), cwd }],
+			};
+		} else {
+			this.command = {
+				command: "pi.session.open",
+				title: "Open Session",
+				arguments: [{ filePath: summary.filePath, label: sessionLabel(summary), cwd }],
+			};
+		}
 	}
 }
 
@@ -134,6 +151,7 @@ export class SessionsTreeProvider implements vscode.TreeDataProvider<vscode.Tree
 	private listing: Promise<vscode.TreeItem[]> | undefined;
 	private followUp: Promise<vscode.TreeItem[]> | undefined;
 	private lastSessionItems = new Map<string, SessionItem>();
+	private lastSessionChildren = new Map<string, SessionItem[]>();
 	private lastRunsBySession = new Map<string, ChildRun[]>();
 	private lastSessionDirs: string[] = [];
 
@@ -239,21 +257,66 @@ export class SessionsTreeProvider implements vscode.TreeDataProvider<vscode.Tree
 		const groups = buildModel(runs, [...targets.keys()]);
 		this.lastRunsBySession = new Map(groups.map((group) => [group.sessionFile, group.runs]));
 
-		rows.sort((a, b) => b.summary.lastActivity - a.summary.lastActivity);
 		const multipleFolders = folders.length > 1;
-		const items = rows.map(
-			(row) =>
-				new SessionItem(
-					row.summary,
-					row.cwd,
-					row.folderName,
-					multipleFolders,
-					(this.lastRunsBySession.get(row.summary.filePath) ?? []).length > 0,
-				),
-		);
-		this.lastSessionItems = new Map(items.map((item) => [item.summary.filePath, item]));
+		const summaries = rows.map((row) => row.summary);
+		const tree = buildSessionTree(summaries);
+		const rowByPath = new Map(rows.map((row) => [row.summary.filePath, row]));
+		const childPaths = new Map<string, string[]>();
+		const orphanByPath = new Map<string, boolean>();
+		const walkTree = (nodes: ReturnType<typeof buildSessionTree>): void => {
+			for (const node of nodes) {
+				orphanByPath.set(node.summary.filePath, node.orphan);
+				childPaths.set(
+					node.summary.filePath,
+					node.children.map((child) => child.summary.filePath),
+				);
+				walkTree(node.children);
+			}
+		};
+		walkTree(tree);
+		const itemsByPath = new Map<string, SessionItem>();
+		for (const row of rows) {
+			const hasSessionChildren = (childPaths.get(row.summary.filePath) ?? []).length > 0;
+			const hasRuns = (this.lastRunsBySession.get(row.summary.filePath) ?? []).length > 0;
+			const isOrphan = orphanByPath.get(row.summary.filePath) ?? false;
+			const isChild = !!row.summary.parentSession && !isOrphan ? true : !!row.summary.parentSession;
+			// isChild routes clicks to the viewer; orphans keep the viewer command at top level.
+			itemsByPath.set(
+				row.summary.filePath,
+				new SessionItem(row.summary, row.cwd, row.folderName, multipleFolders, hasSessionChildren || hasRuns, {
+					isChild,
+					isOrphan,
+				}),
+			);
+		}
+		const childItems = new Map<string, SessionItem[]>();
+		for (const [parent, children] of childPaths) {
+			const list: SessionItem[] = [];
+			for (const childPath of children) {
+				const item = itemsByPath.get(childPath);
+				if (item) list.push(item);
+			}
+			list.sort((a, b) => b.summary.lastActivity - a.summary.lastActivity);
+			childItems.set(parent, list);
+		}
+		const rootItems: SessionItem[] = [];
+		const collectRoots = (nodes: ReturnType<typeof buildSessionTree>): void => {
+			for (const node of nodes) {
+				const item = itemsByPath.get(node.summary.filePath);
+				if (item && !rootItems.includes(item)) {
+					// Only top-level tree nodes become roots; nested nodes live under their parent.
+				rootItems.push(item);
+			}
+			}
+		};
+		collectRoots(tree);
+		// Preserve newest-first order at the top level.
+		rootItems.sort((a, b) => b.summary.lastActivity - a.summary.lastActivity);
+		void rowByPath;
+		this.lastSessionItems = itemsByPath;
+		this.lastSessionChildren = childItems;
 		this.armPollTimer(groups.some((group) => group.runs.some(hasActiveRun)));
-		return items;
+		return rootItems;
 	}
 
 	/** Drops summaries whose directory no longer belongs to the workspace. */
@@ -323,17 +386,28 @@ export class SessionsTreeProvider implements vscode.TreeDataProvider<vscode.Tree
 		}
 	}
 
-	/** Children of one expanded session, grouped by turn. Reads the turn
+	/** Lists every known summary for subtree collection (cascade delete). */
+	getSummaries(): SessionSummary[] {
+		return [...this.lastSessionItems.values()].map((item) => item.summary);
+	}
+
+	/** Collects a session and its descendants deepest-first for cascade delete. */
+	getSubtreeSummaries(rootFilePath: string): SessionSummary[] {
+		return collectSessionSubtree(rootFilePath, this.getSummaries());
+	}
+
+	/** Children of one expanded session: child sessions first, then run layout. Reads the turn
 	 * boundaries on demand so collapsed sessions never touch session files. */
 	private async getSessionChildren(sessionFile: string): Promise<vscode.TreeItem[]> {
+		const childSessions = this.lastSessionChildren.get(sessionFile) ?? [];
 		let runs = this.lastRunsBySession.get(sessionFile);
 		if (runs === undefined) {
 			const discovered = await this.listRuns(this.findRoots());
 			runs = discovered.filter((run) => run.sessionFile === sessionFile);
 		}
-		if (runs.length === 0) return [];
+		if (runs.length === 0) return [...childSessions];
 		const turns = await this.readTurns(sessionFile);
-		return buildSessionChildren(sessionFile, runs, turns ?? undefined);
+		return [...childSessions, ...buildSessionChildren(sessionFile, runs, turns ?? undefined)];
 	}
 
 	private findRoots(): string[] {
@@ -487,30 +561,48 @@ export async function deleteSession(item: SessionItem, deps: RenameDeps): Promis
 	const filePath = item.summary.filePath;
 	const label = sessionLabel(item.summary);
 
+	const subtree =
+		typeof deps.provider.getSubtreeSummaries === "function"
+			? deps.provider.getSubtreeSummaries(filePath)
+			: [item.summary];
+	const targets = subtree.length > 0 ? subtree : [item.summary];
+
 	// Checked before the dialog: a refused delete should not ask for permission.
-	if (deps.terminals.isSessionOpen(filePath)) {
-		void vscode.window.showInformationMessage(
-			`Close the terminal tab running "${label}" before deleting it.`,
-		);
-		return;
+	for (const target of targets) {
+		if (deps.terminals.isSessionOpen(target.filePath)) {
+			const openLabel = sessionLabel(target);
+			void vscode.window.showInformationMessage(
+				`Close the terminal tab running "${openLabel}" before deleting it.`,
+			);
+			return;
+		}
 	}
 
-	const confirmation = await vscode.window.showWarningMessage(
-		`Delete session "${label}"?`,
-		{
-			modal: true,
-			detail: `${filePath}\n\nThe file is moved to the system trash where the platform provides one.`,
-		},
-		"Delete",
-	);
+	const count = targets.length;
+	const title = count === 1 ? `Delete session "${label}"?` : `Delete ${count} sessions?`;
+	const fileList = targets.map((target) => target.filePath).join("\n");
+	const detail =
+		count === 1
+			? `${filePath}\n\nThe file is moved to the system trash where the platform provides one.`
+			: `${fileList}\n\n${count} linked sessions will be deleted. Files are moved to the system trash where the platform provides one. A running worker not launched by Sidekick cannot be detected.`;
+	const confirmation = await vscode.window.showWarningMessage(title, { modal: true, detail }, "Delete");
 	if (confirmation !== "Delete") return;
 
-	try {
-		await vscode.workspace.fs.delete(vscode.Uri.file(filePath), { useTrash: true });
-		deps.provider.refresh();
-		void vscode.window.showInformationMessage(`Deleted "${label}".`);
-	} catch (error) {
-		void vscode.window.showErrorMessage(`Delete failed: ${messageOf(error)}`);
+	const failures: string[] = [];
+	for (const target of targets) {
+		try {
+			await vscode.workspace.fs.delete(vscode.Uri.file(target.filePath), { useTrash: true });
+		} catch (error) {
+			failures.push(`${target.filePath}: ${messageOf(error)}`);
+		}
+	}
+	deps.provider.refresh();
+	if (failures.length === 0) {
+		void vscode.window.showInformationMessage(count === 1 ? `Deleted "${label}".` : `Deleted ${count} sessions.`);
+	} else if (failures.length < count) {
+		void vscode.window.showErrorMessage(`Deleted ${count - failures.length} of ${count} sessions. Failures:\n${failures.join("\n")}`);
+	} else {
+		void vscode.window.showErrorMessage(`Delete failed: ${failures.join("\n")}`);
 	}
 }
 

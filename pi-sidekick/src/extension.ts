@@ -1,13 +1,17 @@
 import * as vscode from "vscode";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { messageOf } from "./errors";
 import { PiExecutableResolver } from "./pi/executable";
+import { getAgentDir, getGlobalSettingsPath, getWorkspaceSettingsPath } from "./pi/paths";
+import { isPiTeamInstalled, listPackages } from "./pi/settings";
 import { mementoValidators } from "./pi/updates";
+import { sessionLabel } from "./pi/sessions";
 import { ConfigTreeProvider } from "./config-view";
 import { SessionsTreeProvider, SessionItem, deleteSession, renameSession } from "./sessions-view";
 import { SubagentRunItem } from "./subagent-rows";
 import type { ChildRun } from "./pi/subagent-runs";
 import { SubagentOutputProvider, SUBAGENT_OUTPUT_SCHEME, openRunOutput } from "./subagent-output";
+import { SessionViewerProvider, SESSION_VIEW_SCHEME, openSessionViewer } from "./session-viewer";
 import {
 	ExtensionsTreeProvider,
 	PiPackageItem,
@@ -59,6 +63,7 @@ export function activate(context: vscode.ExtensionContext, options?: ActivationO
 	const terminals = new SessionTerminalManager(resolver, identityDir, bridgePath);
 	const sessions = new SessionsTreeProvider();
 	const subagentOutput = new SubagentOutputProvider();
+	const sessionViewer = new SessionViewerProvider();
 	const updates =
 		options?.updates ??
 		new UpdateService({
@@ -67,8 +72,51 @@ export function activate(context: vscode.ExtensionContext, options?: ActivationO
 			workspaceRoot: () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
 			validators: mementoValidators(context.globalState),
 		});
-	const extensions = new ExtensionsTreeProvider(updates);
+	const extensions = new ExtensionsTreeProvider(updates, undefined, () => void refreshTeamInstalled());
 	const config = new ConfigTreeProvider();
+
+	const packageSettingsPaths = () => {
+		const folder = vscode.workspace.workspaceFolders?.[0];
+		return {
+			globalSettings: getGlobalSettingsPath(getAgentDir()),
+			workspaceSettings: folder ? getWorkspaceSettingsPath(folder.uri.fsPath) : undefined,
+		};
+	};
+
+	let teamInstalledRequest = 0;
+	const refreshTeamInstalled = async (): Promise<void> => {
+		const request = ++teamInstalledRequest;
+		const paths = packageSettingsPaths();
+		const entries = await listPackages(paths);
+		const installed = await isPiTeamInstalled(entries, {
+			global: dirname(paths.globalSettings),
+			workspace: paths.workspaceSettings ? dirname(paths.workspaceSettings) : undefined,
+		});
+		// A slow read must not overwrite a newer answer.
+		if (request !== teamInstalledRequest) return;
+		await vscode.commands.executeCommand("setContext", "pi.teamInstalled", installed);
+	};
+
+	let settingsWatchers: vscode.Disposable[] = [];
+	const watchSettingsFiles = (): void => {
+		for (const watcher of settingsWatchers) watcher.dispose();
+		settingsWatchers = [];
+		const paths = packageSettingsPaths();
+		const onChange = (): void => extensions.refresh();
+		const watch = (filePath: string): void => {
+			const watcher = vscode.workspace.createFileSystemWatcher(
+				new vscode.RelativePattern(vscode.Uri.file(dirname(filePath)), basename(filePath)),
+			);
+			watcher.onDidChange(onChange);
+			watcher.onDidCreate(onChange);
+			watcher.onDidDelete(onChange);
+			settingsWatchers.push(watcher);
+		};
+		watch(paths.globalSettings);
+		if (paths.workspaceSettings) watch(paths.workspaceSettings);
+	};
+	watchSettingsFiles();
+	void refreshTeamInstalled();
 
 	const sessionsView = vscode.window.createTreeView("pi.sessionsView", { treeDataProvider: sessions });
 	const extensionsView = vscode.window.createTreeView("pi.extensionsView", { treeDataProvider: extensions });
@@ -109,6 +157,7 @@ export function activate(context: vscode.ExtensionContext, options?: ActivationO
 		}),
 
 		vscode.workspace.onDidChangeWorkspaceFolders(() => {
+			watchSettingsFiles();
 			sessions.refresh();
 			extensions.refresh();
 		}),
@@ -122,6 +171,7 @@ export function activate(context: vscode.ExtensionContext, options?: ActivationO
 			startUpdates();
 		}),
 		vscode.workspace.registerTextDocumentContentProvider(SUBAGENT_OUTPUT_SCHEME, subagentOutput),
+		vscode.workspace.registerTextDocumentContentProvider(SESSION_VIEW_SCHEME, sessionViewer),
 		extensionsView.onDidChangeVisibility((event) => {
 			if (!event.visible) return;
 			extensions.refresh();
@@ -142,6 +192,17 @@ export function activate(context: vscode.ExtensionContext, options?: ActivationO
 			}
 		}),
 
+		vscode.commands.registerCommand("pi.session.newLead", async () => {
+			const cwd = await pickWorkspaceFolder();
+			if (!cwd) return;
+			try {
+				await terminals.open({ cwd, label: "new lead session", lead: true });
+				sessions.refresh();
+			} catch (error) {
+				void vscode.window.showErrorMessage(messageOf(error));
+			}
+		}),
+
 		vscode.commands.registerCommand(
 			"pi.session.open",
 			async (argument: { filePath: string; label: string; cwd: string }) => {
@@ -154,6 +215,41 @@ export function activate(context: vscode.ExtensionContext, options?: ActivationO
 			},
 		),
 
+		vscode.commands.registerCommand(
+			"pi.session.openLead",
+			// A context-menu click passes the tree item itself; other callers pass the plain shape.
+			async (argument: SessionItem | { filePath: string; label: string; cwd: string } | undefined) => {
+				try {
+					const target =
+						argument instanceof SessionItem
+							? { filePath: argument.summary.filePath, label: sessionLabel(argument.summary), cwd: argument.cwd }
+							: argument;
+					if (!target?.filePath) return;
+					await terminals.openOrFocus({
+						cwd: target.cwd,
+						label: target.label,
+						sessionFile: target.filePath,
+						lead: true,
+					});
+					sessions.refresh();
+				} catch (error) {
+					void vscode.window.showErrorMessage(messageOf(error));
+				}
+			},
+		),
+
+		vscode.commands.registerCommand(
+			"pi.session.view",
+			async (argument: SessionItem | { filePath: string; label?: string } | undefined) => {
+				try {
+					const filePath = argument instanceof SessionItem ? argument.summary.filePath : argument?.filePath;
+					if (!filePath) return;
+					await openSessionViewer(filePath);
+				} catch (error) {
+					void vscode.window.showErrorMessage(messageOf(error));
+				}
+			},
+		),
 		vscode.commands.registerCommand("pi.session.rename", (item: SessionItem | undefined) =>
 			item instanceof SessionItem ? renameSession(item, renameDeps) : undefined,
 		),
@@ -178,6 +274,7 @@ export function activate(context: vscode.ExtensionContext, options?: ActivationO
 		vscode.commands.registerCommand("pi.subagents.open", (item: SubagentRunItem | ChildRun | undefined) =>
 			asChildRun(item) ? openRunOutput(asChildRun(item) as ChildRun) : undefined,
 		),
+		{ dispose: () => settingsWatchers.forEach((watcher) => watcher.dispose()) },
 	);
 }
 

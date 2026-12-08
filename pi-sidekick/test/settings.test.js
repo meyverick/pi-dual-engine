@@ -1,10 +1,16 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 
-const { listPackages, packageVersion, readSettingsFile } = require("../dist/pi/settings.js");
+const {
+	isPiTeamInstalled,
+	listPackages,
+	npmPackageName,
+	packageVersion,
+	readSettingsFile,
+} = require("../dist/pi/settings.js");
 
 function tempDir() {
 	const dir = mkdtempSync(join(tmpdir(), "pi-settings-"));
@@ -104,4 +110,64 @@ test("extracts a version from an npm source", () => {
 	assert.equal(packageVersion("npm:name"), undefined);
 	assert.equal(packageVersion("git:github.com/user/repo"), undefined);
 	assert.equal(packageVersion("./local/path"), undefined);
+});
+
+test("extracts a package name from an npm source", () => {
+	assert.equal(npmPackageName("npm:pi-mcp-adapter@1.2.3"), "pi-mcp-adapter");
+	assert.equal(npmPackageName("npm:@scope/name@0.4.0"), "@scope/name");
+	assert.equal(npmPackageName("npm:@scope/name"), "@scope/name");
+	assert.equal(npmPackageName("npm:name"), "name");
+	assert.equal(npmPackageName("git:github.com/user/repo"), undefined);
+});
+
+function entry(source, scope = "global") {
+	return { source, scope, kind: "package" };
+}
+
+test("pi-team is detected from an npm source in either scope", async () => {
+	const dirs = { global: tmpdir(), workspace: tmpdir() };
+	assert.equal(await isPiTeamInstalled([entry("npm:@meyverick/pi-team@0.3.0")], dirs), true);
+	assert.equal(await isPiTeamInstalled([entry("npm:@meyverick/pi-team", "workspace")], dirs), true);
+});
+
+test("pi-team is detected from a local path resolved against its settings folder", async () => {
+	const { dir, cleanup } = tempDir();
+	try {
+		mkdirSync(join(dir, "team"));
+		writeFileSync(join(dir, "team", "package.json"), JSON.stringify({ name: "@meyverick/pi-team" }));
+		const dirs = { global: join(dir, "global-home"), workspace: dir };
+		assert.equal(await isPiTeamInstalled([entry("./team", "workspace")], dirs), true, "resolved against the workspace settings folder");
+		assert.equal(await isPiTeamInstalled([entry("./team")], dirs), false, "the global entry resolves against the global folder");
+	} finally {
+		cleanup();
+	}
+});
+
+test("a local package with another name is not pi-team", async () => {
+	const { dir, cleanup } = tempDir();
+	try {
+		mkdirSync(join(dir, "tool"));
+		writeFileSync(join(dir, "tool", "package.json"), JSON.stringify({ name: "pi-something-else" }));
+		assert.equal(await isPiTeamInstalled([entry("./tool")], { global: dir }), false);
+	} finally {
+		cleanup();
+	}
+});
+
+test("no pi-team entry means not installed", async () => {
+	assert.equal(await isPiTeamInstalled([], { global: tmpdir() }), false);
+	assert.equal(await isPiTeamInstalled([entry("npm:pi-mcp-adapter")], { global: tmpdir() }), false);
+	assert.equal(await isPiTeamInstalled([entry("git:github.com/user/repo")], { global: tmpdir() }), false);
+});
+
+test("an unreadable local package fails closed", async () => {
+	const { dir, cleanup } = tempDir();
+	try {
+		assert.equal(await isPiTeamInstalled([entry("./missing")], { global: dir }), false);
+		mkdirSync(join(dir, "broken"));
+		writeFileSync(join(dir, "broken", "package.json"), "{ not json");
+		assert.equal(await isPiTeamInstalled([entry("./broken")], { global: dir }), false);
+	} finally {
+		cleanup();
+	}
 });

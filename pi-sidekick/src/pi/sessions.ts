@@ -21,6 +21,8 @@ export interface SessionSummary {
 	name?: string;
 	preview?: string;
 	lastActivity: number;
+	/** Absolute path of the parent session file, when this session was forked or spawned from another. */
+	parentSession?: string;
 	/** Identifier of the file's last entry, used to chain appended entries. */
 	lastEntryId?: string;
 }
@@ -193,6 +195,7 @@ export async function readSessionSummary(filePath: string, lastActivity: number)
 	if (!windows) return null;
 
 	let id: string | undefined;
+	let parentSession: string | undefined;
 	let name: string | undefined;
 	let preview: string | undefined;
 	let rejected = false;
@@ -215,6 +218,9 @@ export async function readSessionSummary(filePath: string, lastActivity: number)
 				return false;
 			}
 			id = entry.id;
+			if (typeof entry.parentSession === "string" && entry.parentSession.length > 0) {
+				parentSession = entry.parentSession;
+			}
 			return true;
 		}
 
@@ -237,7 +243,7 @@ export async function readSessionSummary(filePath: string, lastActivity: number)
 
 	// Resolved separately so the forward scan can skip records it no longer needs.
 	const lastEntryId = findLastEntryId(windows.tail) ?? findLastEntryId(windows.head);
-	return { filePath, id, name, preview, lastActivity, lastEntryId };
+	return { filePath, id, name, preview, lastActivity, parentSession, lastEntryId };
 }
 
 /** The row label: pi's display name when it has one, otherwise the identifier. */

@@ -1,10 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createLinkedSessionFile } from "../src/sessions.ts";
-import { TEAM_AGENT_ENTRY_TYPE } from "../src/state.ts";
 
 const tempDirs: string[] = [];
 
@@ -22,7 +21,7 @@ afterEach(() => {
 });
 
 describe("createLinkedSessionFile", () => {
-  test("creates a child session file with lineage and only the team-agent entry", () => {
+  test("creates a blank child session file carrying only the parentSession lineage header", () => {
     const cwd = makeDir("pi-team-sess-cwd-");
     const sessionDir = makeDir("pi-team-sess-dir-");
     const parentFile = join(makeDir("pi-team-sess-parent-"), "parent.jsonl");
@@ -31,7 +30,6 @@ describe("createLinkedSessionFile", () => {
       cwd,
       sessionDir,
       parentSessionFile: parentFile,
-      slug: "backend",
       id: "test-child-1",
     });
 
@@ -39,15 +37,11 @@ describe("createLinkedSessionFile", () => {
     const loaded = SessionManager.open(created.file);
     expect(loaded.getHeader()?.parentSession).toBe(parentFile);
     expect(loaded.getHeader()?.id).toBe("test-child-1");
-    const entries = loaded.getEntries();
-    expect(entries).toHaveLength(1);
-    expect(entries[0]?.type).toBe("custom");
-    expect(entries[0]).toMatchObject({ customType: TEAM_AGENT_ENTRY_TYPE, data: { slug: "backend" } });
+    expect(loaded.getEntries()).toHaveLength(0);
 
-    // No other entry type appears in the file.
     const raw = readFileSync(created.file, "utf8").trim().split("\n");
-    expect(raw).toHaveLength(2);
-    expect(raw.map((line) => (JSON.parse(line) as { type: string }).type)).toEqual(["session", "custom"]);
+    expect(raw).toHaveLength(1);
+    expect((JSON.parse(raw[0] ?? "{}") as { type: string }).type).toBe("session");
   });
 
   test("never overwrites an existing file", async () => {
@@ -59,7 +53,6 @@ describe("createLinkedSessionFile", () => {
       cwd,
       sessionDir,
       parentSessionFile: parentFile,
-      slug: "backend",
       id: "test-child-fixed",
     });
     const before = readFileSync(first.file, "utf8");
@@ -68,10 +61,8 @@ describe("createLinkedSessionFile", () => {
       cwd,
       sessionDir,
       parentSessionFile: parentFile,
-      slug: "qa",
       id: "test-child-fixed",
     });
-    // A different timestamp means a different file; the first file is untouched.
     expect(second.file).not.toBe(first.file);
     expect(readFileSync(first.file, "utf8")).toBe(before);
     expect(readdirSync(sessionDir)).toHaveLength(2);

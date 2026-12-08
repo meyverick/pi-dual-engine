@@ -368,8 +368,11 @@ test("activate registers the views and commands from the manifest", async (t) =>
 			"pi.self.update",
 			"pi.session.delete",
 			"pi.session.new",
+			"pi.session.newLead",
 			"pi.session.open",
-				"pi.session.rename",
+			"pi.session.openLead",
+			"pi.session.rename",
+			"pi.session.view",
 			"pi.subagents.open",
 			"pi.updates.refresh",
 		],
@@ -702,7 +705,7 @@ test("a burst of session writes collapses into one refresh", async (t) => {
 		refreshes += 1;
 	});
 
-	const watcher = state.watchers[0];
+	const watcher = state.watchers.find((candidate) => candidate.glob?.pattern === "*.jsonl");
 	assert.ok(watcher, "the provider must watch the workspace session folder");
 	for (let index = 0; index < 8; index += 1) watcher.fireChange();
 
@@ -764,8 +767,11 @@ test("an available update marks the row and sets the header context key", async 
 	assert.match(item.tooltip, /Update available: 1\.0\.0 → 1\.1\.0/);
 
 	// The service firing again refreshes the context key without a manual reload.
+	const updateContexts = () =>
+		state.executed.filter((entry) => entry.id === "setContext" && entry.args[0] === "pi.piUpdateAvailable");
+	const before = updateContexts().length;
 	updates.listeners[0]();
-	assert.equal(state.executed.length, 2);
+	assert.equal(updateContexts().length, before + 1);
 });
 
 test("a current package offers no inline update action", async (t) => {
@@ -991,8 +997,7 @@ test("activation waits for a Pi view before checking for updates", async (t) => 
 	assert.equal(updates.checked, 1, "the check must start only once");
 });
 
-test("the extensions view reads the inventory once per refresh", async (t) => {
-	const workspacePath = mkdtempSync(join(tmpdir(), "pi-ws-"));
+test("the extensions view reads the inventory once per refresh", async (t) => {	const workspacePath = mkdtempSync(join(tmpdir(), "pi-ws-"));
 	setup(t, { workspacePath });
 
 	const state = { workspaceFolders: [{ name: "ws", uri: { fsPath: workspacePath } }] };
@@ -1018,6 +1023,52 @@ test("the extensions view reads the inventory once per refresh", async (t) => {
 	assert.equal(loads, 2, "a refresh must read the inventory again");
 });
 
+
+test("the pi.teamInstalled context follows both settings files", async (t) => {
+	const workspacePath = mkdtempSync(join(tmpdir(), "pi-ws-"));
+	const { agent, agentSettings } = setup(t, { workspacePath });
+
+	const state = {
+		workspaceFolders: [{ name: "ws", uri: { fsPath: workspacePath } }],
+		executablePath: "/fake/pi",
+	};
+	const fake = createFakeVscode(state);
+	const extension = loadExtensionWith(fake);
+	activateFake(extension);
+
+	const teamContexts = () =>
+		state.executed
+			.filter((entry) => entry.id === "setContext" && entry.args[0] === "pi.teamInstalled")
+			.map((entry) => entry.args[1]);
+	await waitFor(() => teamContexts().length === 1);
+	assert.deepEqual(teamContexts(), [false], "neither settings file lists pi-team");
+
+	const settingsWatcher = (base) =>
+		state.watchers.find(
+			(candidate) => candidate.glob?.pattern === "settings.json" && candidate.glob.base.fsPath === base,
+		);
+	const globalWatcher = settingsWatcher(agent);
+	const workspaceWatcher = settingsWatcher(join(workspacePath, ".pi"));
+	assert.ok(globalWatcher, "the global settings file must be watched");
+	assert.ok(workspaceWatcher, "the workspace settings file must be watched");
+
+	writeFileSync(agentSettings, JSON.stringify({ packages: ["npm:@meyverick/pi-team@0.3.0"] }));
+	globalWatcher.fireChange();
+	await waitFor(() => teamContexts().at(-1) === true);
+
+	writeFileSync(agentSettings, JSON.stringify({ packages: ["npm:pi-mcp-adapter@1.2.3"] }));
+	globalWatcher.fireChange();
+	await waitFor(() => teamContexts().at(-1) === false);
+
+	const workspaceSettings = join(workspacePath, ".pi", "settings.json");
+	writeFileSync(workspaceSettings, JSON.stringify({ packages: ["npm:@meyverick/pi-team"] }));
+	workspaceWatcher.fireChange();
+	await waitFor(() => teamContexts().at(-1) === true);
+
+	writeFileSync(workspaceSettings, JSON.stringify({ packages: ["npm:local-tool"] }));
+	workspaceWatcher.fireChange();
+	await waitFor(() => teamContexts().at(-1) === false);
+});
 
 test("folders sharing one session directory produce a single row", async (t) => {
 	const first = mkdtempSync(join(tmpdir(), "pi-ws-a-"));

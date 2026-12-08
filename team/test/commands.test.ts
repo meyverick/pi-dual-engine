@@ -1,17 +1,20 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  SessionManager,
-  type ExtensionAPI,
-  type ExtensionCommandContext,
-} from "@earendil-works/pi-coding-agent";
-import { registerAgentCommand } from "../src/commands.ts";
-import { TeamController } from "../src/controller.ts";
-import { TEAM_AGENT_ENTRY_TYPE } from "../src/state.ts";
+import { PassThrough } from "node:stream";
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { registerTeamCommand } from "../src/commands.ts";
+import { formatTeamFooterStatus, TEAM_NUDGE_CUSTOM_TYPE, TeamRuntimeController } from "../src/hooks.ts";
+import { startTeamHub } from "../src/hub.ts";
+import { resolveAgentPersona } from "../src/roster.ts";
+import { registerTeamRenderers } from "../src/ui.ts";
+import { ENV_WORKER_SESSION_ID } from "../src/workers.ts";
 
 const tempDirs: string[] = [];
+const controllers: { ctrl: TeamRuntimeController; ctx: ExtensionCommandContext }[] = [];
 
 function makeDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "pi-team-cmd-"));
@@ -19,314 +22,294 @@ function makeDir(): string {
   return dir;
 }
 
-afterEach(() => {
+afterEach(async () => {
+  while (controllers.length > 0) {
+    const item = controllers.pop();
+    if (item) await item.ctrl.onSessionShutdown(item.ctx);
+  }
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) rmSync(dir, { recursive: true, force: true });
   }
 });
 
-describe("/agent command", () => {
-  test("inspects, switches, clears with reload, and rejects unknown or invalid-frontmatter slugs without reloading", async () => {
+describe("/team command and TUI renderers", () => {
+  test("inspects status, views chat history without advancing LLM cursors, completes args, and manually despawns workers", async () => {
     const cwd = makeDir();
     mkdirSync(join(cwd, ".agents", "backend"), { recursive: true });
-    mkdirSync(join(cwd, ".agents", "qa", "skills"), { recursive: true });
-    mkdirSync(join(cwd, ".agents", "broken"), { recursive: true });
+    mkdirSync(join(cwd, ".agents", "frontend"), { recursive: true });
     writeFileSync(
       join(cwd, ".agents", "backend", "AGENTS.md"),
-      "---\nname: backend\ndescription: Owns backend APIs.\n---\n# Backend\n",
+      "---\nname: backend\ndescription: Backend specialist.\n---\n# Backend\n",
       "utf8",
     );
     writeFileSync(
-      join(cwd, ".agents", "qa", "AGENTS.md"),
-      "---\nname: qa\ndescription: Owns test coverage.\n---\n# QA\n",
-      "utf8",
-    );
-    writeFileSync(
-      join(cwd, ".agents", "broken", "AGENTS.md"),
-      "---\nname: broken\n---\n# Missing desc\n",
+      join(cwd, ".agents", "frontend", "AGENTS.md"),
+      "---\nname: frontend\ndescription: Frontend specialist.\n---\n# Frontend\n",
       "utf8",
     );
 
-    let handler: ((args: string, ctx: ExtensionCommandContext) => Promise<void>) | undefined;
+    let cmdHandler: ((args: string, ctx: ExtensionCommandContext) => Promise<void>) | undefined;
     let completions: ((prefix: string) => { value: string }[] | null) | undefined;
-    const appended: { type: string; data: unknown }[] = [];
-    const emitted: { event: string; data: unknown }[] = [];
     const notices: { message: string; type?: string }[] = [];
-    let reloadCount = 0;
+    const statuses: (string | undefined)[] = [];
 
     const fakePi = {
-      getFlag: () => "backend",
       registerCommand(
         name: string,
-        opts: { handler: typeof handler; getArgumentCompletions?: typeof completions },
+        opts: { handler: typeof cmdHandler; getArgumentCompletions?: typeof completions },
       ) {
-        if (name === "agent") {
-          handler = opts.handler;
+        if (name === "team") {
+          cmdHandler = opts.handler;
           completions = opts.getArgumentCompletions;
         }
       },
-      appendEntry(type: string, data: unknown) {
-        appended.push({ type, data });
-      },
-      events: {
-        emit(event: string, data: unknown) {
-          emitted.push({ event, data });
-        },
-      },
       registerMcpServer() {},
       unregisterMcpServer() {},
+      sendMessage() {},
     } as unknown as ExtensionAPI;
 
     const fakeCtx = {
       cwd,
       mode: "tui",
       hasUI: true,
+      isIdle: () => true,
       isProjectTrusted: () => true,
-      sessionManager: { getBranch: () => [] },
-      async reload() {
-        reloadCount += 1;
-      },
+      sessionManager: {},
       ui: {
-        setStatus() {},
-        setTitle() {},
+        setStatus(_key: string, text: string | undefined) {
+          statuses.push(text);
+        },
         notify(message: string, type?: string) {
           notices.push({ message, type });
         },
       },
     } as unknown as ExtensionCommandContext;
 
-    const controller = new TeamController(fakePi, { mcpEntryPath: "/mock/dist/mcp.js" });
-    registerAgentCommand(fakePi, controller);
-    controller.onSessionStart({ reason: "startup" }, fakeCtx);
+    const controller = new TeamRuntimeController(fakePi, {
+      env: {},
+      startHubFn: (opts) =>
+        startTeamHub({
+          ...opts,
+          workerOptions: {
+            spawnProcessFn: (spawnOpts) => {
+              const emitter = new EventEmitter();
+              const stdin = new PassThrough();
+              const stdout = new PassThrough();
+              const stderr = new PassThrough();
+              stdin.resume();
+              stdin.on("end", () => queueMicrotask(() => emitter.emit("exit", 0, null)));
+              queueMicrotask(() => {
+                controller.hub?.workers.markWorkerReady(spawnOpts.env[ENV_WORKER_SESSION_ID] ?? "");
+              });
+              return Object.assign(emitter, {
+                stdin,
+                stdout,
+                stderr,
+                pid: 60606,
+                kill: () => true,
+              }) as unknown as ChildProcessWithoutNullStreams;
+            },
+          },
+        }),
+    });
 
-    // Inspect active persona
-    await handler?.("", fakeCtx);
-    expect(notices[notices.length - 1]?.message).toContain("Active agent: @backend");
+    registerTeamCommand(fakePi, controller);
+    await controller.onSessionStart(fakeCtx);
+    controllers.push({ ctrl: controller, ctx: fakeCtx });
 
-    // Unknown slug reports error and does NOT reload
-    await handler?.("ghost", fakeCtx);
+    const hub = controller.hub;
+    const backendPersona = resolveAgentPersona(cwd, "backend");
+    if (!hub || !backendPersona) throw new Error("Expected hub and backendPersona");
+    await hub.workers.spawnWorker(backendPersona);
+
+    // Post an unread message addressed to main
+    hub.conversations.sendMessage({
+      sender: "backend",
+      to: ["main"],
+      topic: "apply-plan",
+      body: "Applied migration #1.",
+    });
+
+    // /team inspects spawned agents, catalog, and conversations
+    await cmdHandler?.("", fakeCtx);
+    const statusText = notices[notices.length - 1]?.message ?? "";
+    expect(statusText).toContain("Spawned agents: @backend [idle]");
+    expect(statusText).toContain("@backend (online/idle)");
+    expect(statusText).toContain("@frontend (not_spawned)");
+    expect(statusText).toContain("#apply-plan (1 unread, 1 total)");
+
+    // /team chat <conversation> displays history WITHOUT advancing main's read_cursor
+    await cmdHandler?.("chat apply-plan", fakeCtx);
+    expect(notices[notices.length - 1]?.message).toContain("[#1] @backend: Applied migration #1.");
+    expect(hub.conversations.getUnreadTotal("main")).toBe(1);
+
+    // Completions suggest chat conversations and running workers for despawn
+    expect(completions?.("")?.map((c) => c.value)).toEqual(["chat", "despawn"]);
+    expect(completions?.("chat ")?.map((c) => c.value)).toEqual(["chat apply-plan"]);
+    expect(completions?.("despawn ")?.map((c) => c.value)).toEqual(["despawn backend"]);
+
+    // /team despawn backend stops the worker cleanly
+    await cmdHandler?.("despawn backend", fakeCtx);
+    expect(notices[notices.length - 1]?.message).toContain("Despawned @backend.");
+    expect(hub.workers.hasHandle("backend")).toBe(false);
+
+    // Error branches
+    await cmdHandler?.("despawn main", fakeCtx);
     expect(notices[notices.length - 1]?.type).toBe("error");
-    expect(reloadCount).toBe(0);
-
-    // Invalid frontmatter slug reports validation error and does NOT reload
-    await handler?.("broken", fakeCtx);
+    await cmdHandler?.("despawn frontend", fakeCtx);
     expect(notices[notices.length - 1]?.type).toBe("error");
-    expect(notices[notices.length - 1]?.message).toContain("Invalid AGENTS.md frontmatter");
-    expect(notices[notices.length - 1]?.message).toContain("'description' is required");
-    expect(reloadCount).toBe(0);
-
-    // Switch to qa -> appends entry, emits identity, reloads
-    await handler?.("qa", fakeCtx);
-    expect(appended[0]).toEqual({ type: TEAM_AGENT_ENTRY_TYPE, data: { slug: "qa" } });
-    expect(emitted[emitted.length - 1]).toEqual({ event: "agent:identity", data: { handle: "qa" } });
-    expect(reloadCount).toBe(1);
-
-    // Clear with off -> appends null, reloads
-    await handler?.("off", fakeCtx);
-    expect(appended[1]).toEqual({ type: TEAM_AGENT_ENTRY_TYPE, data: { slug: null } });
-    expect(reloadCount).toBe(2);
-
-    // Autocomplete uses sessionCwd and includes off, add + valid project slugs
-    expect(completions?.("o")?.map((c) => c.value)).toEqual(["off"]);
-    expect(completions?.("b")?.map((c) => c.value)).toEqual(["backend"]);
-    expect(completions?.("")?.map((c) => c.value)).toEqual(["off", "add", "backend", "qa"]);
+    await cmdHandler?.("chat missing", fakeCtx);
+    expect(notices[notices.length - 1]?.type).toBe("error");
+    await cmdHandler?.("unknown-sub", fakeCtx);
+    expect(notices[notices.length - 1]?.type).toBe("error");
   });
-});
 
-describe("/agent add spawns unstarted linked teammate sessions", () => {
-  function setupRoster(cwd: string, slugs: string[]): void {
-    for (const slug of slugs) {
-      mkdirSync(join(cwd, ".agents", slug), { recursive: true });
-      writeFileSync(
-        join(cwd, ".agents", slug, "AGENTS.md"),
-        `---\nname: ${slug}\ndescription: Owns ${slug}.\n---\n# ${slug}\n`,
-        "utf8",
-      );
-    }
-  }
+  test("registers nudge message renderer, mcp__team__* tool renderers, and footer formatting", () => {
+    expect(formatTeamFooterStatus({ activeWorkers: 0, workingWorkers: 0, unreadTotal: 0 })).toBeUndefined();
+    expect(formatTeamFooterStatus({ activeWorkers: 2, workingWorkers: 1, unreadTotal: 3 })).toBe(
+      "team: 2 agents (1 working) | 3 unread",
+    );
 
-  function setupHarness(options: {
-    activeSlug?: string;
-    roster: string[];
-    sessionFile?: string | undefined;
-    onMemberAdd?:
-      | ((payload: {
-          readonly members: readonly { readonly handle: string; readonly sessionId: string }[];
-          done?: Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }>;
-        }) => void)
+    let msgRenderer:
+      | ((msg: unknown, opts: { outputPad: number }, theme: unknown) => { text?: string })
       | undefined;
-  }): {
-    handler: ((args: string, ctx: ExtensionCommandContext) => Promise<void>) | undefined;
-    completions: ((prefix: string) => { value: string }[] | null) | undefined;
-    notices: { message: string; type?: string }[];
-    emitted: { event: string; data: unknown }[];
-    fakeCtx: ExtensionCommandContext;
-    sessionDir: string;
-    leadFile: string | undefined;
-    getReloadCount: () => number;
-  } {
-    const cwd = makeDir();
-    setupRoster(cwd, options.roster);
-    const sessionDir = makeDir();
-    const leadFile = options.sessionFile === undefined ? undefined : join(makeDir(), "lead.jsonl");
-
-    let handler: ((args: string, ctx: ExtensionCommandContext) => Promise<void>) | undefined;
-    let completions: ((prefix: string) => { value: string }[] | null) | undefined;
-    const notices: { message: string; type?: string }[] = [];
-    const emitted: { event: string; data: unknown }[] = [];
-    let reloadCount = 0;
+    let toolFactory:
+      | ((name: string, next: () => unknown) => Record<string, (...args: unknown[]) => unknown>)
+      | undefined;
 
     const fakePi = {
-      getFlag: () => options.activeSlug,
-      registerCommand(
-        name: string,
-        opts: { handler: typeof handler; getArgumentCompletions?: typeof completions },
-      ) {
-        if (name === "agent") {
-          handler = opts.handler;
-          completions = opts.getArgumentCompletions;
-        }
+      registerMessageRenderer(type: string, fn: typeof msgRenderer) {
+        if (type === TEAM_NUDGE_CUSTOM_TYPE) msgRenderer = fn;
       },
-      appendEntry() {},
-      events: {
-        emit(event: string, data: unknown) {
-          emitted.push({ event, data });
-          options.onMemberAdd?.(data as Parameters<NonNullable<typeof options.onMemberAdd>>[0]);
-        },
+      registerToolRenderer(fn: typeof toolFactory) {
+        toolFactory = fn;
       },
-      registerMcpServer() {},
-      unregisterMcpServer() {},
     } as unknown as ExtensionAPI;
 
-    const fakeCtx = {
-      cwd,
-      mode: "tui",
-      hasUI: true,
-      isProjectTrusted: () => true,
-      sessionManager: {
-        getBranch: () => [],
-        getSessionFile: () => leadFile,
-        getSessionDir: () => sessionDir,
-      },
-      async reload() {
-        reloadCount += 1;
-      },
-      ui: {
-        setStatus() {},
-        setTitle() {},
-        notify(message: string, type?: string) {
-          notices.push({ message, type });
+    registerTeamRenderers(fakePi);
+    expect(msgRenderer).toBeDefined();
+    expect(toolFactory).toBeDefined();
+
+    const theme = {
+      fg: (_color: string, s: string) => s,
+      bold: (s: string) => s,
+    };
+
+    const nudgeComp = msgRenderer?.(
+      { content: "[team] New messages in #plan (1 unread from @backend)." },
+      { outputPad: 0 },
+      theme,
+    );
+    expect(JSON.stringify(nudgeComp)).toContain("New messages in #plan");
+
+    // Non-team tools pass through to next()
+    let passedThrough = false;
+    toolFactory?.("bash", () => {
+      passedThrough = true;
+      return {};
+    });
+    expect(passedThrough).toBe(true);
+
+    const spawnRenderer = toolFactory?.("mcp__team__spawn_agent", () => ({}));
+    const spawnCall = spawnRenderer?.renderCall?.({ slug: "backend" }, theme, {});
+    expect(JSON.stringify(spawnCall)).toContain("team:spawn_agent");
+    expect(JSON.stringify(spawnCall)).toContain("@backend");
+
+    const spawnRes = spawnRenderer?.renderResult?.(
+      {
+        content: [{ type: "text", text: "Spawned @backend" }],
+        structuredContent: {
+          handle: "backend",
+          model: "anthropic/claude-sonnet-4-5",
+          thinking: "xhigh",
         },
       },
-    } as unknown as ExtensionCommandContext;
+      { expanded: false, isPartial: false },
+      theme,
+      {},
+    );
+    expect(JSON.stringify(spawnRes)).toContain("Spawned @backend");
+    expect(JSON.stringify(spawnRes)).toContain("anthropic/claude-sonnet-4-5:xhigh");
 
-    const controller = new TeamController(fakePi, { mcpEntryPath: "/mock/dist/mcp.js" });
-    registerAgentCommand(fakePi, controller);
-    controller.onSessionStart({ reason: "startup" }, fakeCtx);
-    return {
-      handler,
-      completions,
-      notices,
-      emitted,
-      fakeCtx,
-      sessionDir,
-      leadFile,
-      getReloadCount: () => reloadCount,
-    };
-  }
-
-  test("creates parented children, links them, and never replaces the current session", async () => {
-    const h = setupHarness({
-      activeSlug: "lead",
-      roster: ["lead", "backend", "qa"],
-      sessionFile: "lead",
-      onMemberAdd: (payload) => {
-        payload.done = Promise.resolve({ ok: true });
+    const sendRenderer = toolFactory?.("mcp__team__send_message", () => ({}));
+    const sendRes = sendRenderer?.renderResult?.(
+      {
+        content: [{ type: "text", text: "Sent" }],
+        structuredContent: {
+          conversation: "plan",
+          message: { sender: "main", body: "Please execute wave 1." },
+        },
       },
-    });
-    expect(h.handler).toBeDefined();
+      { expanded: false, isPartial: false },
+      theme,
+      {},
+    );
+    expect(JSON.stringify(sendRes)).toContain("@main -> #plan: Please execute wave 1.");
 
-    await h.handler?.("add backend qa", h.fakeCtx);
-    expect(h.getReloadCount()).toBe(0);
-    expect(h.notices.some((n) => n.type === "error")).toBe(false);
+    // Partial, error, despawn_agent, and read_messages renderer branches
+    const spawnPartial = spawnRenderer?.renderResult?.(
+      { content: [] },
+      { expanded: false, isPartial: true },
+      theme,
+      {},
+    );
+    expect(JSON.stringify(spawnPartial)).toContain("Spawning...");
 
-    const files = readdirSync(h.sessionDir);
-    expect(files).toHaveLength(2);
-    const memberAdd = h.emitted.find((e) => e.event === "messenger:member-add");
-    expect(memberAdd).toBeDefined();
-    const members = (memberAdd?.data as { members: { handle: string; sessionId: string }[] }).members;
-    expect(members.map((m) => m.handle).sort()).toEqual(["backend", "qa"]);
+    const spawnErr = spawnRenderer?.renderResult?.(
+      { isError: true, content: [{ type: "text", text: "Unknown specialist" }] },
+      { expanded: false, isPartial: false },
+      theme,
+      {},
+    );
+    expect(JSON.stringify(spawnErr)).toContain("Unknown specialist");
 
-    for (const m of members) {
-      const file = join(h.sessionDir, files.find((f) => f.endsWith(`${m.sessionId}.jsonl`)) as string);
-      expect(existsSync(file)).toBe(true);
-      const loaded = SessionManager.open(file);
-      expect(loaded.getHeader()?.parentSession).toBe(h.leadFile);
-      expect(
-        loaded.getEntries().filter((e) => e.type === "custom" && e.customType === TEAM_AGENT_ENTRY_TYPE),
-      ).toHaveLength(1);
-      expect(
-        h.notices.some((n) => n.message.includes(file) && n.message.includes(`pi --session ${file}`)),
-      ).toBe(true);
-    }
-    expect(h.notices.some((n) => n.message.includes("linked to this session"))).toBe(true);
-  });
+    const despawnRenderer = toolFactory?.("mcp__team__despawn_agent", () => ({}));
+    const despawnCall = despawnRenderer?.renderCall?.({ handle: "backend" }, theme, {});
+    expect(JSON.stringify(despawnCall)).toContain("team:despawn_agent");
+    expect(JSON.stringify(despawnCall)).toContain("@backend");
+    const despawnPartial = despawnRenderer?.renderResult?.(
+      { content: [] },
+      { expanded: false, isPartial: true },
+      theme,
+      {},
+    );
+    expect(JSON.stringify(despawnPartial)).toContain("Stopping...");
+    const despawnRes = despawnRenderer?.renderResult?.(
+      { content: [], structuredContent: { handle: "backend" } },
+      { expanded: false, isPartial: false },
+      theme,
+      {},
+    );
+    expect(JSON.stringify(despawnRes)).toContain("Despawned @backend");
 
-  test("unknown slug creates nothing", async () => {
-    const h = setupHarness({
-      activeSlug: "lead",
-      roster: ["lead", "backend"],
-      sessionFile: "lead",
-    });
-    await h.handler?.("add backend ghost", h.fakeCtx);
-    expect(h.notices.some((n) => n.type === "error" && n.message.includes("ghost"))).toBe(true);
-    expect(readdirSync(h.sessionDir)).toHaveLength(0);
-    expect(h.emitted.some((e) => e.event === "messenger:member-add")).toBe(false);
-    expect(h.getReloadCount()).toBe(0);
-  });
+    const readRenderer = toolFactory?.("mcp__team__read_messages", () => ({}));
+    expect(JSON.stringify(readRenderer?.renderCall?.({}, theme, {}))).toContain("inbox");
+    expect(JSON.stringify(readRenderer?.renderCall?.({ conversation: "plan" }, theme, {}))).toContain(
+      "#plan",
+    );
 
-  test("requires an active agent", async () => {
-    const h = setupHarness({ roster: ["backend"], sessionFile: "lead" });
-    await h.handler?.("add backend", h.fakeCtx);
-    expect(h.notices.some((n) => n.type === "error" && n.message.includes("active agent"))).toBe(true);
-    expect(readdirSync(h.sessionDir)).toHaveLength(0);
-  });
+    const fiveMessages = [1, 2, 3, 4, 5].map((id) => ({
+      id,
+      sender: id % 2 === 0 ? "backend" : "main",
+      body: `Message #${id}`,
+    }));
+    const collapsedRead = readRenderer?.renderResult?.(
+      { content: [], structuredContent: { messages: fiveMessages } },
+      { expanded: false, isPartial: false },
+      theme,
+      {},
+    );
+    expect(JSON.stringify(collapsedRead)).toContain("1 earlier");
+    expect(JSON.stringify(collapsedRead)).toContain("Message #5");
 
-  test("requires a persisted session", async () => {
-    const h = setupHarness({ activeSlug: "lead", roster: ["lead", "backend"] });
-    await h.handler?.("add backend", h.fakeCtx);
-    expect(h.notices.some((n) => n.message.includes("persisted session"))).toBe(true);
-    expect(readdirSync(h.sessionDir)).toHaveLength(0);
-  });
-
-  test("messenger absent yields persona-only children", async () => {
-    const h = setupHarness({ activeSlug: "lead", roster: ["lead", "backend"], sessionFile: "lead" });
-    await h.handler?.("add backend", h.fakeCtx);
-    expect(h.getReloadCount()).toBe(0);
-    expect(readdirSync(h.sessionDir)).toHaveLength(1);
-    expect(h.notices.some((n) => n.message.includes("persona-only"))).toBe(true);
-  });
-
-  test("rejected bind removes the created files", async () => {
-    const h = setupHarness({
-      activeSlug: "lead",
-      roster: ["lead", "backend", "qa"],
-      sessionFile: "lead",
-      onMemberAdd: (payload) => {
-        payload.done = Promise.resolve({ ok: false, error: "taken" });
-      },
-    });
-    await h.handler?.("add backend qa", h.fakeCtx);
-    expect(h.notices.some((n) => n.type === "error" && n.message.includes("taken"))).toBe(true);
-    expect(readdirSync(h.sessionDir)).toHaveLength(0);
-  });
-
-  test("add is reserved while --agent add still works", async () => {
-    const h = setupHarness({ activeSlug: "lead", roster: ["lead", "add"], sessionFile: "lead" });
-    await h.handler?.("add", h.fakeCtx);
-    expect(h.notices.some((n) => n.type === "error")).toBe(true);
-    expect(h.getReloadCount()).toBe(0);
-    expect(h.completions?.("a")?.map((c) => c.value)).toContain("add");
+    const expandedRead = readRenderer?.renderResult?.(
+      { content: [], structuredContent: { messages: fiveMessages } },
+      { expanded: true, isPartial: false },
+      theme,
+      {},
+    );
+    expect(JSON.stringify(expandedRead)).toContain("Message #1");
+    expect(JSON.stringify(expandedRead)).not.toContain("1 earlier");
   });
 });

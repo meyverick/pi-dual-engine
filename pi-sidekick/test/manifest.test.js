@@ -19,8 +19,11 @@ test("every contributed command is also listed for a view", () => {
 		"pi.self.update",
 		"pi.session.delete",
 		"pi.session.new",
+		"pi.session.newLead",
 		"pi.session.open",
+		"pi.session.openLead",
 		"pi.session.rename",
+		"pi.session.view",
 		"pi.subagents.open",
 		"pi.updates.refresh",
 	]);
@@ -65,4 +68,29 @@ test("the delete action is offered on session rows", () => {
 	assert.ok(entry, "the delete command needs a context-menu entry");
 	assert.equal(entry.when, "view == pi.sessionsView && viewItem == piSessionItem");
 	assert.match(entry.group, /destructive/);
+});
+
+test("the lead title action sits between + and the update actions", () => {
+	const titles = manifest.contributes.menus["view/title"].filter((item) => item.when.startsWith("view == pi.sessionsView"));
+	const byCommand = new Map(titles.map((item) => [item.command, item]));
+	assert.equal(byCommand.get("pi.session.new").group, "navigation@1");
+	assert.equal(byCommand.get("pi.session.newLead").group, "navigation@2");
+	assert.match(byCommand.get("pi.session.newLead").when, /pi\.teamInstalled/);
+	assert.equal(byCommand.get("pi.self.update").group, "navigation@3");
+	assert.equal(byCommand.get("pi.updates.refresh").group, "navigation@4");
+
+	const command = manifest.contributes.commands.find((item) => item.command === "pi.session.newLead");
+	assert.equal(command.icon, "$(organization)");
+});
+
+test("the lead context action follows the viewer and is gated on pi-team", () => {
+	const entries = manifest.contributes.menus["view/item/context"].filter(
+		(item) => item.when.includes("viewItem == piSessionItem"),
+	);
+	const viewer = entries.findIndex((item) => item.command === "pi.session.view");
+	const lead = entries.findIndex((item) => item.command === "pi.session.openLead");
+	assert.ok(lead !== -1, "Start as Lead needs a context-menu entry");
+	assert.equal(lead, viewer + 1, "it follows the viewer entry");
+	assert.equal(entries[lead].group, "0_action");
+	assert.match(entries[lead].when, /pi\.teamInstalled/);
 });

@@ -11,6 +11,7 @@ const { join } = require("node:path");
 function createFakeVscode(state) {
 	state.created ??= [];
 	state.windowTerminals ??= [];
+	state.messages ??= [];
 	return {
 		ThemeIcon: class {
 			constructor(id) {
@@ -24,6 +25,10 @@ function createFakeVscode(state) {
 		window: {
 			terminals: state.windowTerminals,
 			onDidCloseTerminal: () => ({ dispose: () => {} }),
+			showInformationMessage: async (message) => {
+				state.messages.push(message);
+				return undefined;
+			},
 			createTerminal: (options) => {
 				state.created.push(options);
 				const terminal = {
@@ -165,4 +170,49 @@ test("open without a session file always creates", async (t) => {
 	await manager.openOrFocus({ cwd: "/w", label: "new session" });
 	await manager.openOrFocus({ cwd: "/w", label: "new session" });
 	assert.equal(state.created.length, 2, "new sessions never reuse a terminal");
+});
+
+test("the same mode focuses without a message", async (t) => {
+	const { state, manager } = setup(t);
+	await manager.open({ cwd: "/w", label: "s1", sessionFile: "/s1.jsonl", lead: true });
+	assert.deepEqual(state.created[0].shellArgs.slice(0, 3), ["--session", "/s1.jsonl", "--lead"]);
+	state.windowTerminals[0].showCalls.length = 0;
+	await manager.openOrFocus({ cwd: "/w", label: "s1", sessionFile: "/s1.jsonl", lead: true });
+	assert.equal(state.created.length, 1, "no second terminal");
+	assert.deepEqual(state.windowTerminals[0].showCalls, [false], "the running terminal is focused");
+	assert.deepEqual(state.messages, [], "the same mode needs no explanation");
+});
+
+test("a different mode focuses the one terminal and explains why", async (t) => {
+	const { state, manager } = setup(t);
+	await manager.open({ cwd: "/w", label: "s1", sessionFile: "/s1.jsonl" });
+	state.windowTerminals[0].showCalls.length = 0;
+	await manager.openOrFocus({ cwd: "/w", label: "s1", sessionFile: "/s1.jsonl", lead: true });
+	assert.equal(state.created.length, 1, "one session file keeps one terminal");
+	assert.deepEqual(state.windowTerminals[0].showCalls, [false], "the running terminal is focused");
+	assert.equal(state.messages.length, 1);
+	assert.match(state.messages[0], /already open as a plain session/);
+	assert.match(state.messages[0], /close its terminal/i);
+});
+
+test("two quick lead activations create one lead terminal", async (t) => {
+	const delayed = { resolve: () => new Promise((resolve) => setTimeout(() => resolve("/fake/pi"), 20)) };
+	const { state, manager } = setup(t, delayed);
+	const first = manager.openOrFocus({ cwd: "/w", label: "s1", sessionFile: "/s1.jsonl", lead: true });
+	const second = manager.openOrFocus({ cwd: "/w", label: "s1", sessionFile: "/s1.jsonl", lead: true });
+	await Promise.all([first, second]);
+	assert.equal(state.created.length, 1, "in-flight opens are shared");
+	assert.ok(state.created[0].shellArgs.includes("--lead"));
+	assert.deepEqual(state.messages, []);
+});
+
+test("a quick lead activation on an in-flight plain open explains the mode", async (t) => {
+	const delayed = { resolve: () => new Promise((resolve) => setTimeout(() => resolve("/fake/pi"), 20)) };
+	const { state, manager } = setup(t, delayed);
+	const plain = manager.openOrFocus({ cwd: "/w", label: "s1", sessionFile: "/s1.jsonl" });
+	const lead = manager.openOrFocus({ cwd: "/w", label: "s1", sessionFile: "/s1.jsonl", lead: true });
+	await Promise.all([plain, lead]);
+	assert.equal(state.created.length, 1, "the second activation must not open a second terminal");
+	assert.equal(state.messages.length, 1, "the mode difference is explained");
+	assert.match(state.messages[0], /already open as a plain session/);
 });

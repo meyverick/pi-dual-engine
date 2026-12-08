@@ -10,6 +10,8 @@ export interface OpenSessionInput {
 	label: string;
 	/** Absolute path of the session file to resume; omit to start a new session. */
 	sessionFile?: string;
+	/** Start the session as a pi-team lead coordinator (`--lead`). */
+	lead?: boolean;
 }
 
 function sessionFileFrom(args: readonly string[]): string | undefined {
@@ -31,6 +33,8 @@ export interface TrackedTerminal {
 	terminalId: string;
 	/** The file the terminal was launched with; the fallback when no report exists. */
 	sessionFile?: string;
+	/** Launch mode; undefined for terminals with no recorded arguments, treated as plain. */
+	lead?: boolean;
 }
 
 export class SessionTerminalManager implements vscode.Disposable {
@@ -65,21 +69,22 @@ export class SessionTerminalManager implements vscode.Disposable {
 			if (terminal.exitStatus !== undefined) continue;
 
 			const options = terminal.creationOptions as vscode.TerminalOptions;
+			const args = options?.shellArgs;
+			const lead = Array.isArray(args) ? args.includes("--lead") : undefined;
 			const env = options?.env as Record<string, string | null | undefined> | undefined;
 			const launchedId = env?.PI_VSCODE_TERMINAL_ID ?? undefined;
 			if (launchedId) {
 				const reported = readTerminalReport(this.identityDir, launchedId)?.sessionFile;
-				this.terminals.set(terminal, { terminalId: launchedId, sessionFile: reported });
+				this.terminals.set(terminal, { terminalId: launchedId, sessionFile: reported, lead });
 				continue;
 			}
 
-			const args = options?.shellArgs;
 			const sessionFile = Array.isArray(args) ? sessionFileFrom(args) : undefined;
 			if (sessionFile) {
-				this.terminals.set(terminal, { terminalId: randomUUID(), sessionFile });
+				this.terminals.set(terminal, { terminalId: randomUUID(), sessionFile, lead });
 				continue;
 			}
-			if (isPiShell(options?.shellPath)) this.terminals.set(terminal, { terminalId: randomUUID() });
+			if (isPiShell(options?.shellPath)) this.terminals.set(terminal, { terminalId: randomUUID(), lead });
 		}
 	}
 
@@ -95,14 +100,50 @@ export class SessionTerminalManager implements vscode.Disposable {
 		// extension leaves the title alone, and pi sets it to the session name.
 		const terminal = vscode.window.createTerminal({
 			shellPath: executable,
-			shellArgs: [...sessionArgs(input.sessionFile), "-e", this.bridgePath],
+			shellArgs: [...sessionArgs(input.sessionFile, { lead: input.lead }), "-e", this.bridgePath],
 			cwd: input.cwd,
 			iconPath: new vscode.ThemeIcon("hubot"),
 			location: vscode.TerminalLocation.Editor,
 			env: { PI_VSCODE_TERMINAL_ID: terminalId, PI_VSCODE_IDENTITY_DIR: this.identityDir },
 		});
-		this.terminals.set(terminal, { terminalId, sessionFile: input.sessionFile });
+		this.terminals.set(terminal, { terminalId, sessionFile: input.sessionFile, lead: input.lead });
 		terminal.show(false);
+	}
+
+	/** The live terminal running that session file, oldest first. */
+	private findSessionTerminal(sessionFile: string):
+		| { terminal: vscode.Terminal; tracked: TrackedTerminal }
+		| undefined {
+		for (const [terminal, tracked] of this.terminals) {
+			if (terminal.exitStatus !== undefined) continue;
+			if (this.runningSession(tracked) !== sessionFile) continue;
+			return { terminal, tracked };
+		}
+		return undefined;
+	}
+
+	private focusTerminal(terminal: vscode.Terminal): void {
+		try {
+			terminal.show(false);
+		} catch {
+			// The terminal is gone; the session is still on disk.
+		}
+	}
+
+	/**
+	 * A session file has one terminal, whatever mode it was started in: two pi
+	 * processes appending to one file interleave writes. The mode is only
+	 * explained, never used to open a second tab.
+	 */
+	private explainModeMismatch(tracked: TrackedTerminal, input: OpenSessionInput): void {
+		const runningLead = tracked.lead === true;
+		const requestedLead = input.lead === true;
+		if (runningLead === requestedLead) return;
+		const runningMode = runningLead ? "lead" : "plain";
+		const requestedMode = requestedLead ? "lead" : "plain";
+		void vscode.window.showInformationMessage(
+			`This session is already open as a ${runningMode} session. Close its terminal to restart it as a ${requestedMode} session.`,
+		);
 	}
 
 	/**
@@ -111,17 +152,10 @@ export class SessionTerminalManager implements vscode.Disposable {
 	 * Returns true when a terminal was focused.
 	 */
 	focusSession(sessionFile: string): boolean {
-		for (const [terminal, tracked] of this.terminals) {
-			if (terminal.exitStatus !== undefined) continue;
-			if (this.runningSession(tracked) !== sessionFile) continue;
-			try {
-				terminal.show(false);
-			} catch {
-				// The terminal is gone; the session is still on disk.
-			}
-			return true;
-		}
-		return false;
+		const running = this.findSessionTerminal(sessionFile);
+		if (!running) return false;
+		this.focusTerminal(running.terminal);
+		return true;
 	}
 
 	/**
@@ -134,11 +168,22 @@ export class SessionTerminalManager implements vscode.Disposable {
 			await this.open(input);
 			return;
 		}
-		if (this.focusSession(input.sessionFile)) return;
+		const running = this.findSessionTerminal(input.sessionFile);
+		if (running) {
+			this.focusTerminal(running.terminal);
+			this.explainModeMismatch(running.tracked, input);
+			return;
+		}
 		const inFlight = this.pendingOpens.get(input.sessionFile);
 		if (inFlight) {
 			await inFlight;
-			if (!this.focusSession(input.sessionFile)) await this.openOrFocus(input);
+			const opened = this.findSessionTerminal(input.sessionFile);
+			if (opened) {
+				this.focusTerminal(opened.terminal);
+				this.explainModeMismatch(opened.tracked, input);
+				return;
+			}
+			await this.openOrFocus(input);
 			return;
 		}
 		const task = this.open(input);

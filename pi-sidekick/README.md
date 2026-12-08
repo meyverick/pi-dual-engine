@@ -18,19 +18,31 @@ The Pi icon in the activity bar holds two views.
 
 **Sessions** lists the pi sessions recorded for the open folder, newest first,
 labelled with the session's name or, when it has none, an excerpt of its first
-message. Clicking one opens it in an editor tab, next to your files, or
-focuses its tab when that session is already open in this window. The `+`
-button opens a new session. With several folders open, the view lists sessions
-from each and the new-session button asks which folder to use. A session that
-delegated background work expands to show its child runs: the current turn's
-runs directly, older turns grouped in an "Earlier turns" folder that holds one
-folder per prompt, newest first. Each run shows the agent, its state, the
-current tool and elapsed time, and still-updating runs keep the view fresh
-while it is visible. Clicking a run opens its recorded output read-only. Only
-small status files are read, never full transcripts. Branched sessions merge
-their prompts by time, so turn grouping there is approximate. Verified against
-`pi-subagents` 0.90.0. Foreground children run inside the parent session and
-leave no run behind, so they are not listed.
+message. Sessions linked through `parentSession` nest under their parent,
+newest first; a child whose parent is not listed stays at the top with an
+orphan badge. No live spawned or despawned status is shown: rows show only
+last-activity time. Clicking a parent session opens it in an editor tab,
+next to your files, or focuses its tab when that session is already open in
+this window. Clicking a linked child opens a read-only viewer instead, so no
+terminal launches; the context menu offers the viewer for any session. The
+viewer renders the bounded tail of the transcript (512 KiB) with a truncation
+notice and skips malformed lines. The `+` button opens a new session. When
+the `pi-team` package is installed, a second button beside it starts a lead
+session, and right-clicking any session row offers Start as Lead to resume
+that session in lead mode. A session file keeps a single terminal: if it is
+already running in the other mode, its tab is focused and a message explains
+that it must be closed before restarting. With several folders open, the
+view lists sessions from each and the new-session button asks which folder
+to use. A session that delegated background work
+expands to show its child runs: the current turn's runs directly, older turns
+grouped in an "Earlier turns" folder that holds one folder per prompt, newest
+first. Each run shows the agent, its state, the current tool and elapsed
+time, and still-updating runs keep the view fresh while it is visible.
+Clicking a run opens its recorded output read-only. Only small status files
+are read, never full transcripts. Branched sessions merge their prompts by
+time, so turn grouping there is approximate. Verified against `pi-subagents`
+0.90.0. Foreground children run inside the parent session and leave no run
+behind, so they are not listed.
 
 **Pi Extensions** lists installed packages grouped by scope. Right-click a
 package to update or uninstall it; the extension runs `pi update` and
@@ -43,9 +55,11 @@ actionable.
 editor. The view reads names only — it never decodes `auth.json` or anything
 under `secrets/`.
 
-Right-click a session to rename or delete it. Delete asks once, then moves the
-session file to the platform trash (Recycle Bin, Trash, or XDG trash), and it is
-refused while that session is running in a tab.
+Right-click a session to rename it, open the read-only viewer, or delete it.
+Delete collects every descendant through `parentSession`, asks once naming the
+session count, then moves the files deepest-first to the platform trash
+(Recycle Bin, Trash, or XDG trash). It is refused while that session or any
+descendant is running in a tab.
 
 ## Settings
 

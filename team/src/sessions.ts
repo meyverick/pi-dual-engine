@@ -1,7 +1,6 @@
-import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { closeSync, mkdirSync, openSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { TEAM_AGENT_ENTRY_TYPE } from "./state.ts";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 
 export type LinkedSessionFile = {
   readonly file: string;
@@ -9,24 +8,21 @@ export type LinkedSessionFile = {
 };
 
 /**
- * Create a fresh, unstarted Pi session file as a child of the given session.
- * The child starts blank: only the `team-agent` entry is seeded (so it loads
- * the persona on resume) plus the `parentSession` lineage header. Nothing is
- * started, reloaded, or switched. The file is created exclusively and an
- * existing file is never overwritten.
+ * Create a fresh, unstarted Pi session file as a child of the given main session.
+ * The child starts blank with only the `parentSession` lineage header; worker
+ * persona identity comes from the hub's environment handshake rather than custom
+ * session entries. Created exclusively (`wx`) so an existing file is never overwritten.
  */
 export function createLinkedSessionFile(options: {
   readonly cwd: string;
   readonly sessionDir: string;
   readonly parentSessionFile: string;
-  readonly slug: string;
   readonly id?: string;
 }): LinkedSessionFile {
   const manager = SessionManager.create(options.cwd, options.sessionDir, {
     parentSession: options.parentSessionFile,
     ...(options.id === undefined ? {} : { id: options.id }),
   });
-  manager.appendCustomEntry(TEAM_AGENT_ENTRY_TYPE, { slug: options.slug });
 
   const header = manager.getHeader();
   const file = manager.getSessionFile();
@@ -37,9 +33,6 @@ export function createLinkedSessionFile(options: {
   const fd = openSync(file, "wx");
   try {
     writeFileSync(fd, `${JSON.stringify(header)}\n`, "utf8");
-    for (const entry of manager.getEntries()) {
-      writeFileSync(fd, `${JSON.stringify(entry)}\n`, "utf8");
-    }
   } finally {
     closeSync(fd);
   }

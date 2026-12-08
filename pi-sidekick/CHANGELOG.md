@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Linked sessions nest under their parent in the Sessions view, newest first,
+  with orphans at the top level carrying an orphan badge; cycles and
+  self-references terminate with each session rendered once.
+- Read-only session viewer: clicking a linked child opens its bounded transcript
+  (512 KiB tail with truncation notice) in a virtual document with no terminal;
+  the context menu offers the viewer for any session.
+- Cascade delete: deleting a session removes every descendant through
+  `parentSession` deepest-first with trash semantics, after one confirmation
+  naming the session count, and refuses while any target is open in a terminal.
+  No live spawned or despawned status is shown.
+
 ## [0.2.0] - 2026-11-30
 
 ### Added

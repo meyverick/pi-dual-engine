@@ -55,6 +55,7 @@ export class ExtensionsTreeProvider implements vscode.TreeDataProvider<vscode.Tr
 	constructor(
 		private readonly updates: UpdateStatus,
 		private readonly loadPackages: PackageLoader = loadInstalledPackages,
+		private readonly onRefresh: () => void = () => {},
 	) {}
 
 	dispose(): void {
@@ -65,6 +66,7 @@ export class ExtensionsTreeProvider implements vscode.TreeDataProvider<vscode.Tr
 	refresh(): void {
 		this.loaded = undefined;
 		this.emitter.fire();
+		this.onRefresh();
 	}
 
 	getTreeItem(element: vscode.TreeItem): vscode.TreeItem {

@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { parseAndValidateAgentFrontmatter, parseSkillFrontmatterSummary } from "../src/frontmatter.ts";
+import {
+  parseAndValidateAgentFrontmatter,
+  parseSkillFrontmatterSummary,
+  VALID_THINKING_LEVELS,
+} from "../src/frontmatter.ts";
 
 describe("parseAndValidateAgentFrontmatter", () => {
-  test("accepts valid frontmatter and strips it from body", () => {
+  test("accepts valid frontmatter without metadata and strips it from body", () => {
     const content = [
       "---",
       "name: backend-api-1",
@@ -19,9 +23,107 @@ describe("parseAndValidateAgentFrontmatter", () => {
     expect(result.frontmatter).toEqual({
       name: "backend-api-1",
       description: "Owns REST APIs, database migrations, and auth.",
+      metadata: {},
     });
     expect(result.body).toBe("# Backend Instructions\nAlways write tests.");
     expect(result.body.includes("---")).toBe(false);
+  });
+
+  test("accepts valid metadata.model, metadata.thinking, and ignores extra metadata keys", () => {
+    for (const level of VALID_THINKING_LEVELS) {
+      const content = [
+        "---",
+        "name: backend",
+        "description: Owns backend services.",
+        "metadata:",
+        "  model: anthropic/claude-sonnet-4-5",
+        `  thinking: ${level}`,
+        "  author: team",
+        "---",
+        "Body",
+      ].join("\n");
+
+      const result = parseAndValidateAgentFrontmatter(content);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.frontmatter.metadata).toEqual({
+        model: "anthropic/claude-sonnet-4-5",
+        thinking: level,
+      });
+    }
+
+    const multiSegment = parseAndValidateAgentFrontmatter(
+      [
+        "---",
+        "name: coder",
+        "description: Multi-segment provider/model IDs.",
+        "metadata:",
+        "  model: openrouter/anthropic/claude-sonnet-4.5",
+        "---",
+        "Body",
+      ].join("\n"),
+    );
+    expect(multiSegment.ok).toBe(true);
+    if (multiSegment.ok) {
+      expect(multiSegment.frontmatter.metadata).toEqual({
+        model: "openrouter/anthropic/claude-sonnet-4.5",
+      });
+    }
+  });
+
+  test("rejects non-mapping metadata values", () => {
+    for (const badMeta of [
+      "metadata: invalid",
+      "metadata: null",
+      "metadata:\n  - a\n  - b",
+      "metadata: 42",
+    ]) {
+      const result = parseAndValidateAgentFrontmatter(
+        `---\nname: backend\ndescription: Valid.\n${badMeta}\n---\nBody`,
+      );
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.errors.some((e) => e.includes("'metadata' must be a YAML mapping"))).toBe(true);
+      }
+    }
+  });
+
+  test("rejects invalid metadata.model formats", () => {
+    for (const badModel of [
+      "gpt-4o",
+      "openai/",
+      "/gpt-4o",
+      "openai//gpt-4o",
+      "openai/gpt 4o",
+      "openai/<script>",
+      "",
+      "   ",
+    ]) {
+      const result = parseAndValidateAgentFrontmatter(
+        `---\nname: backend\ndescription: Valid.\nmetadata:\n  model: "${badModel}"\n---\nBody`,
+      );
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.errors.some((e) => e.includes("metadata.model"))).toBe(true);
+      }
+    }
+
+    const numericModel = parseAndValidateAgentFrontmatter(
+      "---\nname: backend\ndescription: Valid.\nmetadata:\n  model: 123\n---\nBody",
+    );
+    expect(numericModel.ok).toBe(false);
+  });
+
+  test("rejects invalid metadata.thinking values", () => {
+    for (const badThinking of ["ultra", "none", "HIGH", "", "true"]) {
+      const result = parseAndValidateAgentFrontmatter(
+        `---\nname: backend\ndescription: Valid.\nmetadata:\n  thinking: "${badThinking}"\n---\nBody`,
+      );
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.errors.some((e) => e.includes("metadata.thinking"))).toBe(true);
+      }
+    }
   });
 
   test("handles UTF-8 BOM and CRLF line endings", () => {
@@ -33,6 +135,7 @@ describe("parseAndValidateAgentFrontmatter", () => {
     expect(result.frontmatter).toEqual({
       name: "qa-lead",
       description: "Owns end-to-end verification.",
+      metadata: {},
     });
     expect(result.body).toBe("Body line.");
   });

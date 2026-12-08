@@ -3,12 +3,24 @@ import { parse } from "yaml";
 export const MAX_AGENT_NAME_LENGTH = 64;
 export const MAX_AGENT_DESCRIPTION_LENGTH = 1024;
 
+export const VALID_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
+export type AgentThinkingLevel = (typeof VALID_THINKING_LEVELS)[number];
+
+export type AgentMetadata = {
+  readonly model?: string;
+  readonly thinking?: AgentThinkingLevel;
+};
+
 const AGENT_NAME_PATTERN = /^[a-z0-9-]+$/;
+const MODEL_SPEC_PATTERN = /^[^\s/<>]+(\/[^\s/<>]+)+$/;
 const XML_TAG_PATTERN = /<\/?[a-zA-Z!?][^>]*>/;
+const THINKING_SET = new Set<string>(VALID_THINKING_LEVELS);
 
 export type AgentFrontmatter = {
   readonly name: string;
   readonly description: string;
+  readonly metadata: AgentMetadata;
 };
 
 export type FrontmatterValidationResult =
@@ -111,6 +123,60 @@ function validateAgentDescription(rawDescription: unknown): { value?: string; er
   return errors.length > 0 ? { errors } : { value: description, errors: [] };
 }
 
+function validateAgentMetadata(rawMetadata: unknown): { value?: AgentMetadata; errors: string[] } {
+  if (rawMetadata === undefined) {
+    return { value: {}, errors: [] };
+  }
+  if (rawMetadata === null || typeof rawMetadata !== "object" || Array.isArray(rawMetadata)) {
+    return { errors: ["frontmatter 'metadata' must be a YAML mapping"] };
+  }
+
+  const record = rawMetadata as Record<string, unknown>;
+  const errors: string[] = [];
+  let model: string | undefined;
+  let thinking: AgentThinkingLevel | undefined;
+
+  if (record.model !== undefined) {
+    if (typeof record.model !== "string") {
+      errors.push(
+        "frontmatter 'metadata.model' must use '<provider>/<model>' format without whitespace or XML tags",
+      );
+    } else {
+      const trimmed = record.model.trim();
+      if (!MODEL_SPEC_PATTERN.test(trimmed) || XML_TAG_PATTERN.test(trimmed)) {
+        errors.push(
+          "frontmatter 'metadata.model' must use '<provider>/<model>' format without whitespace or XML tags",
+        );
+      } else {
+        model = trimmed;
+      }
+    }
+  }
+
+  if (record.thinking !== undefined) {
+    if (typeof record.thinking !== "string") {
+      errors.push(`frontmatter 'metadata.thinking' must be one of: ${VALID_THINKING_LEVELS.join(", ")}`);
+    } else {
+      const trimmed = record.thinking.trim();
+      if (!THINKING_SET.has(trimmed)) {
+        errors.push(`frontmatter 'metadata.thinking' must be one of: ${VALID_THINKING_LEVELS.join(", ")}`);
+      } else {
+        thinking = trimmed as AgentThinkingLevel;
+      }
+    }
+  }
+
+  if (errors.length > 0) {
+    return { errors };
+  }
+
+  const metadata: AgentMetadata = {
+    ...(model !== undefined ? { model } : {}),
+    ...(thinking !== undefined ? { thinking } : {}),
+  };
+  return { value: metadata, errors: [] };
+}
+
 /**
  * Parse and strictly validate `./.agents/<slug>/AGENTS.md` YAML frontmatter.
  */
@@ -146,9 +212,15 @@ export function parseAndValidateAgentFrontmatter(content: string): FrontmatterVa
   const record = parsed as Record<string, unknown>;
   const nameResult = validateAgentName(record.name);
   const descResult = validateAgentDescription(record.description);
-  const errors = [...nameResult.errors, ...descResult.errors];
+  const metaResult = validateAgentMetadata(record.metadata);
+  const errors = [...nameResult.errors, ...descResult.errors, ...metaResult.errors];
 
-  if (errors.length > 0 || nameResult.value === undefined || descResult.value === undefined) {
+  if (
+    errors.length > 0 ||
+    nameResult.value === undefined ||
+    descResult.value === undefined ||
+    metaResult.value === undefined
+  ) {
     return { ok: false, errors };
   }
 
@@ -157,6 +229,7 @@ export function parseAndValidateAgentFrontmatter(content: string): FrontmatterVa
     frontmatter: {
       name: nameResult.value,
       description: descResult.value,
+      metadata: metaResult.value,
     },
     body,
   };

@@ -1,4 +1,6 @@
 import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
 
 /**
  * Reads the two pi settings files the sidebar needs. `packages` holds installed
@@ -57,6 +59,59 @@ export function packageVersion(source: string): string | undefined {
 	if (separator <= 0) return undefined;
 	const version = spec.slice(separator + 1).trim();
 	return version.length > 0 ? version : undefined;
+}
+
+/** The package name of an npm source, without its version. */
+export function npmPackageName(source: string): string | undefined {
+	if (!source.startsWith("npm:")) return undefined;
+	const spec = source.slice(4).trim();
+	const separator = spec.lastIndexOf("@");
+	const name = (separator > 0 ? spec.slice(0, separator) : spec).trim();
+	return name.length > 0 ? name : undefined;
+}
+
+const PI_TEAM_PACKAGE = "@meyverick/pi-team";
+const LOCAL_SOURCE = /^([./~]|[A-Za-z]:[\\/])/;
+
+/** Expands `~` and resolves a relative package source against its settings file's folder. */
+function resolveLocalSource(source: string, baseDir: string): string {
+	const expanded =
+		source === "~" || source.startsWith("~/") || source.startsWith("~\\")
+			? join(homedir(), source.slice(1))
+			: source;
+	return isAbsolute(expanded) ? expanded : resolve(baseDir, expanded);
+}
+
+export interface PackageSettingsDirs {
+	/** Folder containing the global settings file. */
+	global: string;
+	/** Folder containing the workspace settings file, when the folder has one. */
+	workspace?: string;
+}
+
+/**
+ * Whether pi-team is installed: an npm source naming the package, or a local
+ * path whose package.json names it. Reads are best effort and fail closed.
+ */
+export async function isPiTeamInstalled(
+	entries: readonly PiPackageEntry[],
+	dirs: PackageSettingsDirs,
+): Promise<boolean> {
+	for (const entry of entries) {
+		if (npmPackageName(entry.source) === PI_TEAM_PACKAGE) return true;
+		if (!LOCAL_SOURCE.test(entry.source)) continue;
+
+		const baseDir = entry.scope === "workspace" ? dirs.workspace ?? dirs.global : dirs.global;
+		try {
+			const parsed = asRecord(
+				JSON.parse(await readFile(join(resolveLocalSource(entry.source, baseDir), "package.json"), "utf8")),
+			);
+			if (parsed?.name === PI_TEAM_PACKAGE) return true;
+		} catch {
+			// Missing, unreadable or malformed: this entry is not evidence of pi-team.
+		}
+	}
+	return false;
 }
 
 function toEntry(source: string, scope: PiScope, kind: PiPackageEntry["kind"]): PiPackageEntry {

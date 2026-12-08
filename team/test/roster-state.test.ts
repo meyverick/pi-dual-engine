@@ -10,7 +10,6 @@ import {
   resolveAgentResult,
   scanTeamRoster,
 } from "../src/roster.ts";
-import { TEAM_AGENT_ENTRY_TYPE, resolveTargetSlug } from "../src/state.ts";
 
 const tempDirs: string[] = [];
 
@@ -27,8 +26,8 @@ afterEach(() => {
   }
 });
 
-describe("roster discovery, frontmatter validation, and path containment", () => {
-  test("discovers valid agents sorted, extracts skill summaries, and ignores invalid dirs", () => {
+describe("roster discovery, frontmatter metadata, and path containment", () => {
+  test("discovers valid agents sorted, extracts metadata and skill summaries, and ignores invalid dirs", () => {
     const cwd = makeTempDir();
     const agentsDir = join(cwd, ".agents");
     mkdirSync(join(agentsDir, "frontend"), { recursive: true });
@@ -43,7 +42,16 @@ describe("roster discovery, frontmatter validation, and path containment", () =>
     );
     writeFileSync(
       join(agentsDir, "backend", "AGENTS.md"),
-      "---\nname: backend-api\ndescription: Owns REST APIs and database migrations.\n---\n# Backend\n",
+      [
+        "---",
+        "name: backend-api",
+        "description: Owns REST APIs and database migrations.",
+        "metadata:",
+        "  model: anthropic/claude-sonnet-4-5",
+        "  thinking: xhigh",
+        "---",
+        "# Backend",
+      ].join("\n"),
       "utf8",
     );
     writeFileSync(
@@ -72,6 +80,10 @@ describe("roster discovery, frontmatter validation, and path containment", () =>
         slug: "backend",
         name: "backend-api",
         role: "Owns REST APIs and database migrations.",
+        metadata: {
+          model: "anthropic/claude-sonnet-4-5",
+          thinking: "xhigh",
+        },
         skills: [
           { name: "api-lint", description: "Lint OpenAPI schemas." },
           { name: "db-migrate", description: "Run database schema migrations safely." },
@@ -81,6 +93,7 @@ describe("roster discovery, frontmatter validation, and path containment", () =>
         slug: "frontend",
         name: "frontend-ui",
         role: "Owns React components and CSS.",
+        metadata: {},
         skills: [],
       },
     ]);
@@ -89,20 +102,27 @@ describe("roster discovery, frontmatter validation, and path containment", () =>
     expect(backend?.slug).toBe("backend");
     expect(backend?.name).toBe("backend-api");
     expect(backend?.role).toBe("Owns REST APIs and database migrations.");
+    expect(backend?.metadata).toEqual({
+      model: "anthropic/claude-sonnet-4-5",
+      thinking: "xhigh",
+    });
     expect(backend?.body).toBe("# Backend");
     expect(backend?.agentsFile).toBe(join(agentsDir, "backend", "AGENTS.md"));
     expect(backend?.skillsDir).toBe(join(agentsDir, "backend", "skills"));
 
     const frontend = resolveAgentPersona(cwd, "frontend");
     expect(frontend?.slug).toBe("frontend");
+    expect(frontend?.metadata).toEqual({});
     expect(frontend?.skillsDir).toBeUndefined();
   });
 
-  test("skips invalid frontmatter agents with diagnostics and distinguishes resolveAgentResult errors", () => {
+  test("skips invalid frontmatter or invalid metadata agents with diagnostics and rejects reserved 'main'", () => {
     const cwd = makeTempDir();
     const agentsDir = join(cwd, ".agents");
     mkdirSync(join(agentsDir, "backend"), { recursive: true });
     mkdirSync(join(agentsDir, "broken"), { recursive: true });
+    mkdirSync(join(agentsDir, "bad-meta"), { recursive: true });
+    mkdirSync(join(agentsDir, "main"), { recursive: true });
 
     writeFileSync(
       join(agentsDir, "backend", "AGENTS.md"),
@@ -114,17 +134,32 @@ describe("roster discovery, frontmatter validation, and path containment", () =>
       "---\nname: Broken_Name\n---\n# Missing desc\n",
       "utf8",
     );
+    writeFileSync(
+      join(agentsDir, "bad-meta", "AGENTS.md"),
+      "---\nname: bad-meta\ndescription: Bad metadata.\nmetadata:\n  model: no-provider\n  thinking: ultra\n---\n",
+      "utf8",
+    );
+    writeFileSync(
+      join(agentsDir, "main", "AGENTS.md"),
+      "---\nname: main\ndescription: Reserved handle.\n---\n",
+      "utf8",
+    );
 
     const scan = scanTeamRoster(cwd);
     expect(scan.agents.map((a) => a.slug)).toEqual(["backend"]);
-    expect(scan.diagnostics).toHaveLength(1);
-    expect(scan.diagnostics[0]?.slug).toBe("broken");
-    expect(scan.diagnostics[0]?.errors.length).toBeGreaterThanOrEqual(2);
+    expect(scan.diagnostics.map((d) => d.slug)).toEqual(["bad-meta", "broken", "main"]);
 
     const broken = resolveAgentResult(cwd, "broken");
     expect(broken.ok).toBe(false);
     if (!broken.ok) {
       expect(broken.reason).toBe("invalid_frontmatter");
+    }
+
+    const reserved = resolveAgentResult(cwd, "main");
+    expect(reserved.ok).toBe(false);
+    if (!reserved.ok) {
+      expect(reserved.reason).toBe("invalid_slug");
+      expect(reserved.errors[0]).toContain("reserved");
     }
 
     const ghost = resolveAgentResult(cwd, "ghost");
@@ -172,6 +207,7 @@ describe("roster discovery, frontmatter validation, and path containment", () =>
       "utf8",
     );
 
+    expect(isValidAgentSlug("main")).toBe(false);
     expect(isValidAgentSlug("../outside")).toBe(false);
     expect(resolveAgentPersona(cwd, "../outside")).toBeUndefined();
     expect(resolveAgentPersona(cwd, "escaped")).toBeUndefined();
@@ -194,47 +230,5 @@ describe("roster discovery, frontmatter validation, and path containment", () =>
     );
 
     expect(discoverAgentSkillSummaries(skillsDir)).toHaveLength(1);
-  });
-});
-
-describe("reload-safe target slug resolution", () => {
-  const entry = (slug: string | null) => ({
-    type: "custom" as const,
-    id: "1",
-    parentId: null,
-    timestamp: "2026-01-01T00:00:00.000Z",
-    customType: TEAM_AGENT_ENTRY_TYPE,
-    data: { slug },
-  });
-
-  test("prioritizes CLI on startup and persisted entries across reload/resume", () => {
-    expect(resolveTargetSlug({ reason: "startup", flagValue: "backend", branchEntries: [] })).toEqual({
-      slug: "backend",
-      source: "cli",
-    });
-
-    expect(resolveTargetSlug({ reason: "startup", flagValue: undefined, branchEntries: [] })).toEqual({
-      slug: null,
-      source: "none",
-    });
-
-    // /agent qa overrides --agent backend across /reload
-    expect(
-      resolveTargetSlug({ reason: "reload", flagValue: "backend", branchEntries: [entry("qa")] }),
-    ).toEqual({ slug: "qa", source: "persisted" });
-
-    // /agent off clears --agent backend across /reload
-    expect(
-      resolveTargetSlug({
-        reason: "reload",
-        flagValue: "backend",
-        branchEntries: [entry("qa"), entry(null)],
-      }),
-    ).toEqual({ slug: null, source: "persisted" });
-
-    // pi --resume without --agent restores persisted persona
-    expect(
-      resolveTargetSlug({ reason: "startup", flagValue: undefined, branchEntries: [entry("qa")] }),
-    ).toEqual({ slug: "qa", source: "persisted" });
   });
 });

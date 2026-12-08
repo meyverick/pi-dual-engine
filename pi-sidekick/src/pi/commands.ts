@@ -36,6 +36,8 @@ export function normalizeInstallSource(raw: string): string | undefined {
 	return `npm:${value}`;
 }
 
-export function sessionArgs(sessionFile?: string): string[] {
-	return sessionFile ? ["--session", sessionFile] : [];
+export function sessionArgs(sessionFile?: string, options: { lead?: boolean } = {}): string[] {
+	const args = sessionFile ? ["--session", sessionFile] : [];
+	if (options.lead) args.push("--lead");
+	return args;
 }

@@ -119,13 +119,16 @@ function createFakeVscode(state) {
 				state.terminalObjects.push(terminal);
 				return terminal;
 			},
-			showInformationMessage: async () => undefined,
+			showInformationMessage: async (message) => {
+				state.messages.push(message);
+				return undefined;
+			},
 			showErrorMessage: async (message) => {
 				state.errors.push(message);
 				return undefined;
 			},
 			showWarningMessage: async () => undefined,
-			showQuickPick: async (items) => items[0],
+			showQuickPick: async (items) => (state.dismissQuickPick ? undefined : items[0]),
 			showInputBox: async () => undefined,
 			withProgress: async (_options, task) => task({ report: () => {} }, { isCancellationRequested: false }),
 			showTextDocument: async (document) => document,
@@ -231,4 +234,64 @@ test("starting a new session always opens a new terminal", async (t) => {
 	await create();
 	assert.equal(state.created.length, 2, "the + button never reuses a terminal");
 	assert.deepEqual(state.errors, []);
+});
+
+test("New Lead Session opens a terminal with --lead and no session file", async (t) => {
+	const { state } = setup(t);
+	await state.commands.get("pi.session.newLead")();
+	assert.equal(state.created.length, 1);
+	assert.equal(state.created[0].shellArgs[0], "--lead");
+	assert.equal(state.created[0].shellArgs.includes("--session"), false);
+	assert.deepEqual(state.errors, []);
+});
+
+test("New Lead Session creates nothing when the folder picker is dismissed", async (t) => {
+	const { state } = setup(t);
+	const second = mkdtempSync(join(tmpdir(), "pi-session-focus-ws2-"));
+	t.after(() => rmSync(second, { recursive: true, force: true }));
+	state.workspaceFolders.push({ name: "ws2", uri: { fsPath: second } });
+	state.dismissQuickPick = true;
+	await state.commands.get("pi.session.newLead")();
+	assert.equal(state.created.length, 0, "a dismissed picker opens nothing");
+});
+
+test("Start as Lead resumes the item's file with --session then --lead", async (t) => {
+	const { state, workspacePath } = setup(t);
+	await state.commands.get("pi.session.openLead")({ filePath: "/tmp/lead.jsonl", label: "lead", cwd: workspacePath });
+	assert.equal(state.created.length, 1);
+	assert.deepEqual(state.created[0].shellArgs.slice(0, 3), ["--session", "/tmp/lead.jsonl", "--lead"]);
+	assert.deepEqual(state.errors, []);
+});
+
+test("Start as Lead from the context menu resumes the clicked SessionItem's file", async (t) => {
+	const { state, workspacePath } = setup(t);
+	const { SessionItem } = require("../dist/sessions-view.js");
+	const item = new SessionItem(
+		{ id: "ctx-1", filePath: "/tmp/ctx.jsonl", lastActivity: Date.now(), name: "ctx session" },
+		workspacePath,
+		"ws",
+		false,
+	);
+	await state.commands.get("pi.session.openLead")(item);
+	assert.equal(state.created.length, 1);
+	assert.deepEqual(state.created[0].shellArgs.slice(0, 3), ["--session", "/tmp/ctx.jsonl", "--lead"]);
+	assert.equal(state.created[0].cwd, workspacePath);
+	assert.deepEqual(state.errors, []);
+});
+
+test("Start as Lead with no target opens nothing", async (t) => {
+	const { state } = setup(t);
+	await state.commands.get("pi.session.openLead")(undefined);
+	assert.equal(state.created.length, 0, "never falls back to a fresh session");
+});
+
+test("Start as Lead on an already running plain session focuses it and explains", async (t) => {
+	const { state, workspacePath } = setup(t);
+	await state.commands.get("pi.session.open")({ filePath: "/tmp/s.jsonl", label: "s", cwd: workspacePath });
+	state.terminalObjects[0].showCalls.length = 0;
+	await state.commands.get("pi.session.openLead")({ filePath: "/tmp/s.jsonl", label: "s", cwd: workspacePath });
+	assert.equal(state.created.length, 1, "no second terminal for the same file");
+	assert.deepEqual(state.terminalObjects[0].showCalls, [false]);
+	assert.equal(state.messages.length, 1);
+	assert.match(state.messages[0], /already open as a plain session/);
 });

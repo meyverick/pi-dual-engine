@@ -482,6 +482,33 @@ test("renaming a large session chains onto its last entry and preserves the head
 	}
 });
 
+test("captures parentSession when the header links a parent", async () => {
+	const { dir, cleanup } = tempDir();
+	try {
+		const parentHeader = HEADER.trim();
+		const parent = JSON.parse(parentHeader);
+		parent.parentSession = join(dir, "parent.jsonl");
+		const file = join(dir, "child.jsonl");
+		writeFileSync(file, `${JSON.stringify(parent)}\n` + message("child prompt"));
+		const summary = await readSessionSummary(file, 1);
+		assert.equal(summary.parentSession, join(dir, "parent.jsonl"));
+	} finally {
+		cleanup();
+	}
+});
+
+test("leaves parentSession undefined when the header has none", async () => {
+	const { dir, cleanup } = tempDir();
+	try {
+		const file = join(dir, "solo.jsonl");
+		writeFileSync(file, HEADER + message("solo prompt"));
+		const summary = await readSessionSummary(file, 1);
+		assert.equal(summary.parentSession, undefined);
+	} finally {
+		cleanup();
+	}
+});
+
 test("lists more files than the worker limit without dropping any", async () => {
 	const { dir, cleanup } = tempDir();
 	try {

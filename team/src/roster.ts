@@ -1,8 +1,53 @@
 import { type Dirent, existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { parseAndValidateAgentFrontmatter, parseSkillFrontmatterSummary } from "./frontmatter.ts";
+import {
+  type AgentMetadata,
+  parseAndValidateAgentFrontmatter,
+  parseSkillFrontmatterSummary,
+} from "./frontmatter.ts";
 
 const AGENT_SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+export const RESERVED_MAIN_HANDLE = "main";
+export const MAIN_ROLE_DESCRIPTION = "Main foreground Pi coordinator session.";
+
+export type ForegroundIdentity = {
+  readonly handle: string;
+  readonly role: string;
+  readonly persona?: AgentPersona;
+};
+
+export function anonymousForeground(): ForegroundIdentity {
+  return { handle: RESERVED_MAIN_HANDLE, role: MAIN_ROLE_DESCRIPTION };
+}
+
+export const FOREGROUND_PERSONAS = ["lead"] as const;
+export type ForegroundPersonaSlug = (typeof FOREGROUND_PERSONAS)[number];
+
+export function isForegroundPersonaSlug(slug: string): boolean {
+  return (FOREGROUND_PERSONAS as readonly string[]).includes(slug);
+}
+
+/**
+ * Handles that always reach the foreground session, whichever one is running:
+ * `main` (the plain-session handle) and every foreground persona slug (`lead`).
+ */
+export const COORDINATOR_ALIASES: readonly string[] = [RESERVED_MAIN_HANDLE, ...FOREGROUND_PERSONAS];
+
+export function isCoordinatorAlias(handle: string): boolean {
+  return COORDINATOR_ALIASES.includes(handle);
+}
+
+/** The coordinator handles other than the foreground's own handle. */
+export function foregroundAliases(foregroundHandle: string): string[] {
+  return COORDINATOR_ALIASES.filter((handle) => handle !== foregroundHandle);
+}
+
+/** Resolve any coordinator alias to the foreground handle; strip a leading `@`. */
+export function resolveHandle(foregroundHandle: string, raw: string): string {
+  const target = raw.trim().replace(/^@/, "");
+  if (isCoordinatorAlias(target)) return foregroundHandle;
+  return target;
+}
 
 export type AgentSkillSummary = {
   readonly name: string;
@@ -13,6 +58,7 @@ export type AgentPersona = {
   readonly slug: string;
   readonly name: string;
   readonly role: string;
+  readonly metadata: AgentMetadata;
   readonly agentsFile: string;
   readonly skillsDir?: string;
   readonly body: string;
@@ -34,6 +80,7 @@ export type TeamRosterEntry = {
   readonly slug: string;
   readonly name: string;
   readonly role: string;
+  readonly metadata: AgentMetadata;
   readonly skills: readonly AgentSkillSummary[];
 };
 
@@ -48,7 +95,7 @@ export type TeamRosterScan = {
 };
 
 export function isValidAgentSlug(slug: string): boolean {
-  return AGENT_SLUG_PATTERN.test(slug);
+  return AGENT_SLUG_PATTERN.test(slug) && slug !== RESERVED_MAIN_HANDLE;
 }
 
 function isContainedInside(parent: string, child: string): boolean {
@@ -121,6 +168,14 @@ export function discoverAgentSkillSummaries(skillsDir?: string): AgentSkillSumma
 }
 
 export function resolveAgentResult(cwd: string, slug: string): AgentResolveResult {
+  if (slug === RESERVED_MAIN_HANDLE) {
+    return {
+      ok: false,
+      reason: "invalid_slug",
+      slug,
+      errors: [`'${RESERVED_MAIN_HANDLE}' is reserved for the main Pi session`],
+    };
+  }
   if (!isValidAgentSlug(slug)) {
     return {
       ok: false,
@@ -191,6 +246,7 @@ export function resolveAgentResult(cwd: string, slug: string): AgentResolveResul
         slug,
         name: validation.frontmatter.name,
         role: validation.frontmatter.description,
+        metadata: validation.frontmatter.metadata,
         agentsFile: resolve(agentsFile),
         skillsDir,
         body: validation.body,
@@ -229,6 +285,15 @@ export function scanTeamRoster(cwd: string): TeamRosterScan {
   const diagnostics: TeamDiagnostic[] = [];
 
   for (const entry of entries) {
+    if (entry === RESERVED_MAIN_HANDLE) {
+      if (existsSync(join(agentsRoot, entry, "AGENTS.md"))) {
+        diagnostics.push({
+          slug: entry,
+          errors: [`'${RESERVED_MAIN_HANDLE}' is reserved for the main Pi session`],
+        });
+      }
+      continue;
+    }
     if (!isValidAgentSlug(entry)) continue;
     const result = resolveAgentResult(cwd, entry);
     if (result.ok) {
@@ -236,6 +301,7 @@ export function scanTeamRoster(cwd: string): TeamRosterScan {
         slug: result.persona.slug,
         name: result.persona.name,
         role: result.persona.role,
+        metadata: result.persona.metadata,
         skills: discoverAgentSkillSummaries(result.persona.skillsDir),
       });
     } else if (result.reason === "invalid_frontmatter") {

@@ -30,12 +30,12 @@ Delegates one bounded task through one specialist conversation, run by the lead.
      - Verification expectation: the concrete checks to run before reporting completion
      - Reporting expectation: reply in this same conversation with a completion summary, verification results, or blockers
    - Capture the exact `conversation` slug returned by `mcp__team__send_message` (topics are normalized to lowercase kebab-case and truncated to 64 characters).
-   - **End your turn after dispatching** (the lead may dispatch other unblocked parallel tasks before ending its turn). Never poll `read_messages`, poll `list_agents`, or sleep — `pi-team` wakes you automatically with a `[team]` nudge when a reply arrives.
+   - **End your turn after dispatching** (the lead may dispatch other unblocked parallel tasks before ending its turn). Never poll `read_messages`, `list_agents`, `get_action_log`, or sleep — `pi-team` wakes you automatically with a `[team]` nudge when a reply arrives.
 
 4. **Verify the Result**
    - When the reply arrives, call `mcp__team__read_messages({ conversation: "<conversation>" })`. If `has_more` is true, paginate with `after_id: next_after_id` until all messages are read.
    - If the specialist asks a clarifying question within lead authority, answer concisely in the same conversation and end your turn.
-   - Once the specialist reports completion, re-run the workspace/task checks yourself and inspect the diff against the task's scope; the specialist's report is not proof.
+   - Once the specialist reports completion, re-run the workspace/task checks yourself and inspect the diff against the task's scope; use `mcp__team__get_action_log({ agent: "<slug>" })` when you also need to audit which tools or checks the specialist executed. The specialist's report alone is not proof.
    - If checks or scope boundaries fail on the first verification pass, send **one** concrete failure report (exact failing output or out-of-scope files) back in the same conversation and end your turn for a single bounded fix round.
    - If a second verification pass fails, work remains incomplete, or blockers are reported, relay the state to the user; do not retry further.
    - Once verified complete, report the outcome and leave the specialist running. The lead despawns it once it has no further work.
@@ -47,4 +47,4 @@ Delegates one bounded task through one specialist conversation, run by the lead.
 - Messaging a `not_spawned` specialist fails fast; stop and let the lead spawn it first.
 - Never open a second conversation for the same task; always continue the captured `conversation` slug.
 - No empty acknowledgments: reply only with a decision, blocker, or completion.
-- A silent worker is not a finished worker. Check its `activity` with `mcp__team__list_agents()` and read the conversation; if it is still `working`, wait, and if it is stuck or `idle` without a reply, relay that to the user and leave the despawn decision to the lead. Never resend the task.
+- A silent worker is not a finished worker. Check its `activity` with `mcp__team__list_agents()`, inspect its recent activity via `mcp__team__get_action_log({ agent: "<slug>" })`, and read the conversation; if it is still `working`, wait, and if it is stuck or `idle` without a reply, relay that to the user and leave the despawn decision to the lead. Never resend the task.

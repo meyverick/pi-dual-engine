@@ -39,6 +39,7 @@ describe("packaged lead persona contract", () => {
       "despawn_agent",
       "send_message",
       "read_messages",
+      "get_action_log",
     ]) {
       expect(body).toContain(tool);
     }

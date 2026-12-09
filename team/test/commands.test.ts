@@ -311,5 +311,37 @@ describe("/team command and TUI renderers", () => {
     );
     expect(JSON.stringify(expandedRead)).toContain("Message #1");
     expect(JSON.stringify(expandedRead)).not.toContain("1 earlier");
+
+    const logRenderer = toolFactory?.("mcp__team__get_action_log", () => ({}));
+    const logCallFiltered = logRenderer?.renderCall?.({ agent: "@backend", limit: 10 }, theme, {});
+    expect(JSON.stringify(logCallFiltered)).toContain("team:get_action_log");
+    expect(JSON.stringify(logCallFiltered)).toContain("@backend");
+    expect(JSON.stringify(logCallFiltered)).toContain("(last 10)");
+
+    const logCallAll = logRenderer?.renderCall?.({}, theme, {});
+    expect(JSON.stringify(logCallAll)).toContain("all");
+
+    const sevenLogLines = [1, 2, 3, 4, 5, 6, 7].map(
+      (i) => `[#${i}] 2026-12-09T12:00:0${i}.000Z @backend [tool] read f${i}.ts (ok, ${i}ms)`,
+    );
+    const collapsedLog = logRenderer?.renderResult?.(
+      { content: [{ type: "text", text: sevenLogLines.join("\n") }] },
+      { expanded: false, isPartial: false },
+      theme,
+      {},
+    );
+    expect(JSON.stringify(collapsedLog)).toContain("2 earlier");
+    expect(JSON.stringify(collapsedLog)).toContain("f7.ts");
+    expect(JSON.stringify(collapsedLog)).not.toContain("f1.ts");
+
+    const expandedLog = logRenderer?.renderResult?.(
+      { content: [{ type: "text", text: sevenLogLines.join("\n") }] },
+      { expanded: true, isPartial: false },
+      theme,
+      {},
+    );
+    expect(JSON.stringify(expandedLog)).toContain("f1.ts");
+    expect(JSON.stringify(expandedLog)).toContain("f7.ts");
+    expect(JSON.stringify(expandedLog)).not.toContain("earlier");
   });
 });

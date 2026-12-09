@@ -76,6 +76,7 @@ const COORDINATOR_SKILLS: ManagedSkillExpectation[] = [
       'mcp__team__get_agent_profile({ slug: "<slug>" })',
       "mcp__team__send_message",
       "mcp__team__read_messages",
+      "mcp__team__get_action_log",
       "End your turn after dispatching",
       "has_more",
       "single bounded fix round",
@@ -186,6 +187,7 @@ describe("managed team skill suite", () => {
     expect(norms).toContain("Choosing `metadata` Profiles");
     expect(norms).toContain("Omit `metadata.model` by default");
     expect(norms).toContain("has_more");
+    expect(norms).toContain("mcp__team__get_action_log");
     expect(norms).toContain("Async Turn-Yield");
     expect(norms).toContain("Session Ephemerality");
   });

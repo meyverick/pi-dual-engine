@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { ActionLogStore } from "./action-log.ts";
 import type { ConversationStore } from "./conversations.ts";
 import type { AgentThinkingLevel } from "./frontmatter.ts";
 import {
@@ -52,6 +53,7 @@ export type TeamMcpDeps = {
   readonly projectDir: string;
   readonly foreground?: ForegroundIdentity;
   readonly conversations: ConversationStore;
+  readonly actionLog?: ActionLogStore;
   readonly resolveCaller: () => TeamMcpCaller | undefined;
   readonly listLiveAgents: () => ReadonlyMap<string, LiveAgentSnapshot>;
   readonly spawnWorker: (persona: AgentPersona) => Promise<SpawnAgentOutcome>;
@@ -88,11 +90,12 @@ function registerMcpTool<TSchema extends z.ZodTypeAny>(
 export function createTeamMcpServer(serverRole: TeamSessionRole, deps: TeamMcpDeps): McpServer {
   const foreground = deps.foreground ?? anonymousForeground();
   const foregroundHandle = foreground.handle;
+  const actionLog = deps.actionLog ?? new ActionLogStore();
   const aliasList = foregroundAliases(foregroundHandle)
     .map((handle) => `@${handle}`)
     .join(", ");
   const server = new McpServer(
-    { name: "pi-team", version: "0.3.0" },
+    { name: "pi-team", version: "0.4.0" },
     {
       instructions:
         "Unified team catalog, specialist worker spawning, and lean async messaging for Pi. " +
@@ -100,6 +103,7 @@ export function createTeamMcpServer(serverRole: TeamSessionRole, deps: TeamMcpDe
         (serverRole === "main"
           ? "Use spawn_agent(slug) before messaging an unspawned specialist, and despawn_agent(handle) when finished. "
           : "") +
+        "Use get_action_log to inspect recent timestamped tool executions, lifecycle events, and messages across the team. " +
         "Avoid sending empty acknowledgment replies ('thanks', 'got it') when no action or answer is needed.",
     },
   );
@@ -563,6 +567,82 @@ export function createTeamMcpServer(serverRole: TeamSessionRole, deps: TeamMcpDe
             messages: res.messages,
             has_more: res.hasMore,
             next_after_id: res.nextAfterId,
+          },
+        };
+      } catch (error) {
+        return formatErrorResult(error instanceof Error ? error.message : String(error));
+      }
+    },
+  );
+
+  registerMcpTool(
+    server,
+    "get_action_log",
+    {
+      description:
+        "Read-only chronological action log of tool executions, worker lifecycle transitions, and team messages for the current session.",
+      inputSchema: z
+        .object({
+          agent: z
+            .string()
+            .optional()
+            .describe(
+              "Optional agent handle to filter by (accepts @handle and main/lead aliases; omit for all).",
+            ),
+          limit: z
+            .number()
+            .int()
+            .min(1)
+            .optional()
+            .describe(
+              "Maximum number of most recent matching actions to return (omit for all retained actions).",
+            ),
+        })
+        .strict(),
+      annotations: { readOnlyHint: true },
+    },
+    async ({ agent, limit }) => {
+      try {
+        requireCaller();
+        let resolvedAgent: string | undefined;
+        if (agent !== undefined) {
+          const trimmed = agent.trim().replace(/^@+/, "").trim();
+          if (!trimmed) {
+            return formatErrorResult("Agent filter must not be empty.");
+          }
+          resolvedAgent = resolveHandle(foregroundHandle, trimmed);
+        }
+
+        const result = actionLog.query({ agent: resolvedAgent, limit });
+        const lines = result.entries.map((entry) => {
+          const meta: string[] = [];
+          if (entry.status !== undefined) meta.push(entry.status);
+          if (entry.duration_ms !== undefined) meta.push(`${entry.duration_ms}ms`);
+          const suffix = meta.length > 0 ? ` (${meta.join(", ")})` : "";
+          return `[#${entry.id}] ${entry.timestamp} @${entry.agent} [${entry.kind}] ${entry.summary}${suffix}`;
+        });
+
+        let text: string;
+        if (lines.length === 0) {
+          text = resolvedAgent
+            ? `No recorded actions for @${resolvedAgent}.`
+            : "No recorded team actions yet.";
+        } else {
+          const footer = result.truncated
+            ? `\n... showing ${result.returnedCount} of ${result.totalCount} retained actions (buffer capacity ${result.bufferCapacity}).`
+            : "";
+          text = `${lines.join("\n")}${footer}`;
+        }
+
+        return {
+          content: [{ type: "text", text }],
+          structuredContent: {
+            agent: resolvedAgent ?? null,
+            entries: result.entries,
+            total_count: result.totalCount,
+            returned_count: result.returnedCount,
+            truncated: result.truncated,
+            buffer_capacity: result.bufferCapacity,
           },
         };
       } catch (error) {

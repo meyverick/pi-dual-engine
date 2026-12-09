@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { ActionLogStore } from "../src/action-log.ts";
 import { ConversationStore } from "../src/conversations.ts";
 import {
   createTeamMcpServer,
@@ -34,6 +35,7 @@ afterEach(async () => {
 
 function createHarness(projectDir: string) {
   const conversations = new ConversationStore();
+  const actionLog = new ActionLogStore();
   const live = new Map<string, LiveAgentSnapshot>([
     ["main", { handle: "main", role: "main", activity: "idle" }],
   ]);
@@ -43,6 +45,7 @@ function createHarness(projectDir: string) {
     const server = createTeamMcpServer(role, {
       projectDir,
       conversations,
+      actionLog,
       resolveCaller: () => (live.has(handle) ? { handle, role } : undefined),
       listLiveAgents: () => live,
       spawnWorker: async (persona) => {
@@ -80,11 +83,11 @@ function createHarness(projectDir: string) {
     return client;
   };
 
-  return { conversations, live, events, connectClient };
+  return { conversations, actionLog, live, events, connectClient };
 }
 
 describe("unified team MCP server", () => {
-  test("exposes 6 tools to main and 4 non-lifecycle tools to workers, enforcing role permissions", async () => {
+  test("exposes 7 tools to main and 5 non-lifecycle tools to workers, enforcing role permissions", async () => {
     const projectDir = makeProject();
     const agentsDir = join(projectDir, ".agents");
     mkdirSync(join(agentsDir, "backend", "skills", "db-migrate"), { recursive: true });
@@ -125,6 +128,7 @@ describe("unified team MCP server", () => {
     const mainTools = await mainClient.listTools();
     expect(mainTools.tools.map((t) => t.name).sort()).toEqual([
       "despawn_agent",
+      "get_action_log",
       "get_agent_profile",
       "list_agents",
       "read_messages",
@@ -210,6 +214,7 @@ describe("unified team MCP server", () => {
     const backendClient = await harness.connectClient("backend", "worker");
     const workerTools = await backendClient.listTools();
     expect(workerTools.tools.map((t) => t.name).sort()).toEqual([
+      "get_action_log",
       "get_agent_profile",
       "list_agents",
       "read_messages",
@@ -526,5 +531,202 @@ describe("coordinator alias resolution", () => {
     const { foregroundAliases } = await import("../src/roster.ts");
     expect(foregroundAliases("main")).toEqual(["lead"]);
     expect(foregroundAliases("lead")).toEqual(["main"]);
+  });
+
+  test("get_action_log supports main/worker access, omitted vs explicit limit, @/alias resolution, empty state, validation, and non-self-logging", async () => {
+    const projectDir = makeProject();
+    const harness = createHarness(projectDir);
+    harness.live.set("backend", { handle: "backend", role: "worker", activity: "idle" });
+
+    const mainClient = await harness.connectClient("main", "main");
+    const backendClient = await harness.connectClient("backend", "worker");
+
+    // Empty team log
+    const emptyAll = await mainClient.callTool({ name: "get_action_log", arguments: {} });
+    expect(emptyAll.isError).toBeUndefined();
+    expect(emptyAll.structuredContent).toEqual({
+      agent: null,
+      entries: [],
+      total_count: 0,
+      returned_count: 0,
+      truncated: false,
+      buffer_capacity: 1000,
+    });
+    expect(JSON.stringify(emptyAll.content)).toContain("No recorded team actions yet.");
+
+    // Seed actions
+    harness.actionLog.recordLifecycle({
+      agent: "backend",
+      action: "online",
+      nowIso: "2026-12-09T12:00:00.000Z",
+    });
+    harness.actionLog.recordToolStart({
+      agent: "main",
+      toolCallId: "m1",
+      toolName: "bash",
+      args: { command: "git status" },
+    });
+    harness.actionLog.recordToolEnd({
+      agent: "main",
+      toolCallId: "m1",
+      toolName: "bash",
+      isError: false,
+      durationMs: 15,
+      nowIso: "2026-12-09T12:00:01.000Z",
+    });
+    harness.actionLog.recordToolStart({
+      agent: "backend",
+      toolCallId: "b1",
+      toolName: "read",
+      args: { path: "src/app.ts" },
+    });
+    harness.actionLog.recordToolEnd({
+      agent: "backend",
+      toolCallId: "b1",
+      toolName: "read",
+      isError: false,
+      durationMs: 5,
+      nowIso: "2026-12-09T12:00:02.000Z",
+    });
+
+    // Omitting limit returns all retained actions in ascending chronological order
+    const allRes = await backendClient.callTool({ name: "get_action_log", arguments: {} });
+    expect(allRes.isError).toBeUndefined();
+    const allStructured = allRes.structuredContent as {
+      entries: { id: number; agent: string }[];
+      total_count: number;
+      returned_count: number;
+      truncated: boolean;
+    };
+    expect(allStructured.entries.map((e) => e.id)).toEqual([1, 2, 3]);
+    expect(allStructured.total_count).toBe(3);
+    expect(allStructured.returned_count).toBe(3);
+    expect(allStructured.truncated).toBe(false);
+
+    // Explicit limit returns last N matching entries
+    const limitedRes = await mainClient.callTool({ name: "get_action_log", arguments: { limit: 2 } });
+    const limitedStructured = limitedRes.structuredContent as {
+      entries: { id: number }[];
+      total_count: number;
+      returned_count: number;
+      truncated: boolean;
+    };
+    expect(limitedStructured.entries.map((e) => e.id)).toEqual([2, 3]);
+    expect(limitedStructured.total_count).toBe(3);
+    expect(limitedStructured.returned_count).toBe(2);
+    expect(limitedStructured.truncated).toBe(true);
+
+    // Leading @ normalization
+    const backendOnly = await mainClient.callTool({
+      name: "get_action_log",
+      arguments: { agent: "@backend", limit: 5 },
+    });
+    expect(
+      (backendOnly.structuredContent as { entries: { agent: string }[]; total_count: number }).total_count,
+    ).toBe(2);
+    expect(
+      (backendOnly.structuredContent as { entries: { agent: string }[] }).entries.every(
+        (e) => e.agent === "backend",
+      ),
+    ).toBe(true);
+
+    // Coordinator alias "lead" resolves to "main" in plain session
+    const leadAliasRes = await backendClient.callTool({
+      name: "get_action_log",
+      arguments: { agent: "lead" },
+    });
+    expect(leadAliasRes.structuredContent).toMatchObject({
+      agent: "main",
+      total_count: 1,
+      returned_count: 1,
+    });
+
+    // Empty agent filter
+    const emptyQa = await mainClient.callTool({ name: "get_action_log", arguments: { agent: "qa" } });
+    expect(emptyQa.isError).toBeUndefined();
+    expect(emptyQa.structuredContent).toMatchObject({
+      agent: "qa",
+      entries: [],
+      total_count: 0,
+      returned_count: 0,
+    });
+    expect(JSON.stringify(emptyQa.content)).toContain("No recorded actions for @qa.");
+
+    // Validation errors
+    const zeroLimit = await mainClient
+      .callTool({ name: "get_action_log", arguments: { limit: 0 } })
+      .catch((err: unknown) => ({ isError: true, error: String(err) }));
+    expect(zeroLimit.isError).toBe(true);
+
+    const negLimit = await mainClient
+      .callTool({ name: "get_action_log", arguments: { limit: -5 } })
+      .catch((err: unknown) => ({ isError: true, error: String(err) }));
+    expect(negLimit.isError).toBe(true);
+
+    const blankAgent = await mainClient.callTool({ name: "get_action_log", arguments: { agent: "   " } });
+    expect(blankAgent.isError).toBe(true);
+
+    const blankAtAgent = await mainClient.callTool({
+      name: "get_action_log",
+      arguments: { agent: "@   " },
+    });
+    expect(blankAtAgent.isError).toBe(true);
+
+    // Non-self-logging: simulate tool_execution_start/end for get_action_log and confirm count unchanged
+    harness.actionLog.recordToolStart({
+      agent: "main",
+      toolCallId: "self-1",
+      toolName: "mcp__team__get_action_log",
+      args: {},
+    });
+    harness.actionLog.recordToolEnd({
+      agent: "main",
+      toolCallId: "self-1",
+      toolName: "mcp__team__get_action_log",
+      isError: false,
+      durationMs: 2,
+    });
+    const afterSelf = await mainClient.callTool({ name: "get_action_log", arguments: {} });
+    expect((afterSelf.structuredContent as { total_count: number }).total_count).toBe(3);
+
+    // Coordinator alias "main" resolves to "lead" in --lead session
+    const leadActionLog = new ActionLogStore();
+    leadActionLog.recordToolStart({
+      agent: "lead",
+      toolCallId: "l1",
+      toolName: "read",
+      args: { path: "a.ts" },
+    });
+    leadActionLog.recordToolEnd({ agent: "lead", toolCallId: "l1", toolName: "read", isError: false });
+    const leadServer = createTeamMcpServer("worker", {
+      projectDir,
+      foreground: { handle: "lead", role: "Lead" },
+      conversations: new ConversationStore(),
+      actionLog: leadActionLog,
+      resolveCaller: () => ({ handle: "backend", role: "worker" }),
+      listLiveAgents: () => new Map(),
+      spawnWorker: async () => {
+        throw new Error("unused");
+      },
+      despawnWorker: async () => {},
+      onMessageCreated: () => {},
+    });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    const leadWorkerClient = new Client({ name: "lead-worker", version: "0.1.0" });
+    await leadServer.connect(st);
+    await leadWorkerClient.connect(ct);
+    openClosers.push(async () => {
+      await leadWorkerClient.close();
+      await leadServer.close();
+    });
+    const mainAliasInLead = await leadWorkerClient.callTool({
+      name: "get_action_log",
+      arguments: { agent: "main" },
+    });
+    expect(mainAliasInLead.structuredContent).toMatchObject({
+      agent: "lead",
+      total_count: 1,
+      returned_count: 1,
+    });
   });
 });

@@ -262,4 +262,66 @@ describe("WorkerManager", () => {
     expect(crashManager.hasHandle("qa")).toBe(false);
     expect(existsSync(join(sessionDir, "nonexistent"))).toBe(false);
   });
+
+  test("emits RPC tool execution events and online/despawned/exit lifecycle hooks", async () => {
+    const projectDir = makeTempDir("pi-team-wm-events-");
+    const events: unknown[] = [];
+    const children = new Map<string, FakeChild>();
+
+    const manager = new WorkerManager({
+      projectDir,
+      getHubEndpoint: () => ({ url: "http://127.0.0.1:12345", token: "tok" }),
+      resolvePiInvocationFn: () => ({ command: "pi", prefixArgs: [] }),
+      onWorkerOnline: (handle) => events.push(["online", handle]),
+      onWorkerDespawned: (handle) => events.push(["despawned", handle]),
+      onWorkerExit: (handle) => events.push(["exit", handle]),
+      onUnexpectedExit: (handle) => events.push(["unexpected", handle]),
+      onWorkerToolStart: (ev) => events.push(["tool_start", ev.handle, ev.toolCallId, ev.toolName, ev.args]),
+      onWorkerToolEnd: (ev) =>
+        events.push(["tool_end", ev.handle, ev.toolCallId, ev.toolName, ev.isError, ev.durationMs]),
+      spawnProcessFn: (opts) => {
+        const child = createFakeChild();
+        const slug = opts.env[ENV_WORKER_AGENT] ?? "";
+        children.set(slug, child);
+        queueMicrotask(() => manager.markWorkerReady(opts.env[ENV_WORKER_SESSION_ID] ?? ""));
+        return child;
+      },
+    });
+
+    await manager.spawnWorker(samplePersona("backend"));
+    const backendChild = children.get("backend");
+    backendChild?.stdout.write(
+      `${JSON.stringify({
+        type: "tool_execution_start",
+        toolCallId: "t1",
+        toolName: "read",
+        args: { path: "src/hub.ts" },
+      })}\n`,
+    );
+    backendChild?.stdout.write(
+      `${JSON.stringify({
+        type: "tool_execution_end",
+        toolCallId: "t1",
+        toolName: "read",
+        isError: false,
+        durationMs: 14,
+      })}\n`,
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    await manager.despawnWorker("backend");
+
+    await manager.spawnWorker(samplePersona("qa"));
+    children.get("qa")?.emitExit(1, null);
+
+    expect(events).toEqual([
+      ["online", "backend"],
+      ["tool_start", "backend", "t1", "read", { path: "src/hub.ts" }],
+      ["tool_end", "backend", "t1", "read", false, 14],
+      ["exit", "backend"],
+      ["despawned", "backend"],
+      ["online", "qa"],
+      ["exit", "qa"],
+      ["unexpected", "qa"],
+    ]);
+  });
 });

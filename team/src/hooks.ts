@@ -6,6 +6,8 @@ import type {
   ExtensionContext,
   ResourcesDiscoverResult,
   SessionBoundaryDraft,
+  ToolExecutionEndEvent,
+  ToolExecutionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import type { PendingNudgeItem } from "./conversations.ts";
 import { parseAndValidateAgentFrontmatter } from "./frontmatter.ts";
@@ -671,6 +673,29 @@ export class TeamRuntimeController {
     }
     this.refreshFooter(ctx);
     void this.sweepPendingNudges();
+  }
+
+  onToolExecutionStart(event: Pick<ToolExecutionStartEvent, "toolCallId" | "toolName" | "args">): void {
+    if (this.isWorkerMode || !this.hub) return;
+    this.hub.actionLog.recordToolStart({
+      agent: this.hub.foregroundHandle,
+      toolCallId: event.toolCallId,
+      toolName: event.toolName,
+      args: event.args,
+    });
+  }
+
+  onToolExecutionEnd(
+    event: Pick<ToolExecutionEndEvent, "toolCallId" | "toolName" | "isError" | "durationMs">,
+  ): void {
+    if (this.isWorkerMode || !this.hub) return;
+    this.hub.actionLog.recordToolEnd({
+      agent: this.hub.foregroundHandle,
+      toolCallId: event.toolCallId,
+      toolName: event.toolName,
+      isError: event.isError,
+      durationMs: event.durationMs,
+    });
   }
 
   async onSessionShutdown(ctx: ExtensionContext): Promise<void> {

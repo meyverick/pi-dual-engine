@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { ActionLogStore } from "./action-log.ts";
 import { ConversationStore } from "./conversations.ts";
 import {
   type AgentActivity,
@@ -38,6 +39,11 @@ export type StartTeamHubOptions = {
     | "onRegisterWorkerSession"
     | "onUnregisterWorkerSession"
     | "onStateChange"
+    | "onWorkerOnline"
+    | "onWorkerDespawned"
+    | "onWorkerExit"
+    | "onWorkerToolStart"
+    | "onWorkerToolEnd"
     | "onUnexpectedExit"
   >;
 };
@@ -51,6 +57,7 @@ export type TeamHubInstance = {
   readonly foreground: ForegroundIdentity;
   readonly foregroundHandle: string;
   readonly conversations: ConversationStore;
+  readonly actionLog: ActionLogStore;
   readonly workers: WorkerManager;
   readonly setMainActivity: (activity: AgentActivity) => void;
   readonly listLiveAgents: () => ReadonlyMap<string, LiveAgentSnapshot>;
@@ -108,6 +115,7 @@ export async function startTeamHub(options: StartTeamHubOptions): Promise<TeamHu
   const token = randomBytes(32).toString("hex");
   const mainSessionId = randomUUID();
   const conversations = new ConversationStore();
+  const actionLog = new ActionLogStore();
   const foreground = options.foreground ?? anonymousForeground();
   const foregroundHandle = foreground.handle;
   const sessions = new Map<string, HubSession>([
@@ -151,7 +159,36 @@ export async function startTeamHub(options: StartTeamHubOptions): Promise<TeamHu
       }
     },
     onStateChange: options.onStateChange,
-    onUnexpectedExit: options.onUnexpectedWorkerExit,
+    onWorkerOnline: (handle) => {
+      actionLog.recordLifecycle({ agent: handle, action: "online" });
+    },
+    onWorkerDespawned: (handle) => {
+      actionLog.recordLifecycle({ agent: handle, action: "despawned" });
+    },
+    onWorkerExit: (handle) => {
+      actionLog.clearPendingForAgent(handle);
+    },
+    onWorkerToolStart: (event) => {
+      actionLog.recordToolStart({
+        agent: event.handle,
+        toolCallId: event.toolCallId,
+        toolName: event.toolName,
+        args: event.args,
+      });
+    },
+    onWorkerToolEnd: (event) => {
+      actionLog.recordToolEnd({
+        agent: event.handle,
+        toolCallId: event.toolCallId,
+        toolName: event.toolName,
+        isError: event.isError,
+        durationMs: event.durationMs,
+      });
+    },
+    onUnexpectedExit: (handle, code, signal, stderr) => {
+      actionLog.recordLifecycle({ agent: handle, action: "exited" });
+      options.onUnexpectedWorkerExit?.(handle, code, signal, stderr);
+    },
   });
 
   const listLiveAgents = (): ReadonlyMap<string, LiveAgentSnapshot> => {
@@ -172,6 +209,13 @@ export async function startTeamHub(options: StartTeamHubOptions): Promise<TeamHu
   };
 
   const notifyMessageCreated = (event: MessageCreatedEvent): void => {
+    const recipients = event.participants.filter((participant) => participant !== event.sender);
+    actionLog.recordMessage({
+      sender: event.sender,
+      recipients,
+      conversation: event.conversation,
+      messageId: event.messageId,
+    });
     options.onStateChange?.();
     for (const participant of event.participants) {
       if (participant === event.sender) continue;
@@ -228,6 +272,7 @@ export async function startTeamHub(options: StartTeamHubOptions): Promise<TeamHu
             projectDir: options.projectDir,
             foreground,
             conversations,
+            actionLog,
             resolveCaller: () => {
               const current = sessions.get(session.sessionId);
               return current ? { handle: current.handle, role: current.role } : undefined;
@@ -342,6 +387,7 @@ export async function startTeamHub(options: StartTeamHubOptions): Promise<TeamHu
     foreground,
     foregroundHandle,
     conversations,
+    actionLog,
     workers,
     setMainActivity: (activity) => {
       if (mainActivity !== activity) {

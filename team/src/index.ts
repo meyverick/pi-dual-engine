@@ -43,6 +43,14 @@ export default function teamExtension(pi: ExtensionAPI): void {
     controller.onAgentSettled(event.aborted, ctx);
   });
 
+  pi.on("tool_execution_start", (event) => {
+    controller.onToolExecutionStart(event);
+  });
+
+  pi.on("tool_execution_end", (event) => {
+    controller.onToolExecutionEnd(event);
+  });
+
   pi.on("session_shutdown", async (_event, ctx) => {
     await controller.onSessionShutdown(ctx);
   });

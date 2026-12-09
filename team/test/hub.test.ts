@@ -213,4 +213,110 @@ describe("startTeamHub and TeamWorkerClient", () => {
     await hub1.close();
     expect(Date.now() - closeStart).toBeLessThan(1_500);
   });
+
+  test("records worker lifecycle, RPC tool calls, and messages per hub session in isolation", async () => {
+    const projectDir = makeProject();
+    mkdirSync(join(projectDir, ".agents", "backend"), { recursive: true });
+    writeFileSync(
+      join(projectDir, ".agents", "backend", "AGENTS.md"),
+      "---\nname: backend\ndescription: Backend service specialist.\n---\n# Backend\n",
+      "utf8",
+    );
+
+    const children1: { stdout: PassThrough }[] = [];
+    const makeStub = (captureStdout?: { stdout: PassThrough }[]) => {
+      return (opts: { env: NodeJS.ProcessEnv }) => {
+        const emitter = new EventEmitter();
+        const stdin = new PassThrough();
+        const stdout = new PassThrough();
+        const stderr = new PassThrough();
+        let wc: TeamWorkerClient | undefined;
+        void TeamWorkerClient.connect({
+          hubUrl: opts.env[ENV_HUB_URL] ?? "",
+          token: opts.env[ENV_HUB_TOKEN] ?? "",
+          sessionId: opts.env[ENV_WORKER_SESSION_ID] ?? "",
+          handle: opts.env[ENV_WORKER_AGENT] ?? "",
+          onMessageCreated: () => {},
+        }).then((connected) => {
+          wc = connected;
+          openWorkerClients.push(connected);
+        });
+        stdin.resume();
+        stdin.on("end", () => {
+          wc?.close();
+          queueMicrotask(() => emitter.emit("exit", 0, null));
+        });
+        captureStdout?.push({ stdout });
+        return Object.assign(emitter, {
+          stdin,
+          stdout,
+          stderr,
+          pid: 51516,
+          kill() {
+            wc?.close();
+            queueMicrotask(() => emitter.emit("exit", 0, "SIGTERM"));
+            return true;
+          },
+        }) as unknown as ChildProcessWithoutNullStreams;
+      };
+    };
+
+    const hub1 = await startTeamHub({
+      projectDir,
+      workerOptions: { spawnProcessFn: makeStub(children1) },
+    });
+    openHubs.push(hub1);
+
+    const hub2 = await startTeamHub({
+      projectDir,
+      workerOptions: { spawnProcessFn: makeStub() },
+    });
+    openHubs.push(hub2);
+
+    const main1 = await connectHttpMcpClient(hub1.baseUrl, hub1.token, hub1.mainSessionId);
+    const main2 = await connectHttpMcpClient(hub2.baseUrl, hub2.token, hub2.mainSessionId);
+
+    await main1.callTool({ name: "spawn_agent", arguments: { slug: "backend" } });
+    await main2.callTool({ name: "spawn_agent", arguments: { slug: "backend" } });
+
+    children1[0]?.stdout.write(
+      `${JSON.stringify({
+        type: "tool_execution_start",
+        toolCallId: "rpc-1",
+        toolName: "read",
+        args: { path: "src/index.ts" },
+      })}\n`,
+    );
+    children1[0]?.stdout.write(
+      `${JSON.stringify({
+        type: "tool_execution_end",
+        toolCallId: "rpc-1",
+        toolName: "read",
+        isError: false,
+        durationMs: 9,
+      })}\n`,
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    await main1.callTool({
+      name: "send_message",
+      arguments: { to: ["backend"], topic: "sync", body: "Ping" },
+    });
+    await main1.callTool({ name: "despawn_agent", arguments: { handle: "backend" } });
+
+    const log1 = hub1.actionLog.query();
+    expect(log1.entries.map((e) => [e.agent, e.kind, e.action])).toEqual([
+      ["backend", "lifecycle", "online"],
+      ["backend", "tool", "read"],
+      ["main", "message", "send_message"],
+      ["backend", "lifecycle", "despawned"],
+    ]);
+    expect(log1.entries[1]?.summary).toBe("read src/index.ts");
+    expect(log1.entries[2]?.summary).toBe("send_message -> @backend (#sync, #1)");
+
+    const log2 = hub2.actionLog.query();
+    expect(log2.entries.map((e) => [e.agent, e.kind, e.action])).toEqual([
+      ["backend", "lifecycle", "online"],
+    ]);
+  });
 });

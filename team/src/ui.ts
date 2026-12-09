@@ -67,6 +67,14 @@ export function registerTeamRenderers(pi: ExtensionAPI): void {
           label += theme.fg("accent", conv);
         } else if (shortName === "get_agent_profile") {
           label += theme.fg("accent", `@${String(input.slug ?? "").replace(/^@/, "")}`);
+        } else if (shortName === "get_action_log") {
+          const agent =
+            typeof input.agent === "string" && input.agent.trim()
+              ? `@${input.agent.trim().replace(/^@/, "")}`
+              : "all";
+          const limit =
+            typeof input.limit === "number" && Number.isFinite(input.limit) ? ` (last ${input.limit})` : "";
+          label += `${theme.fg("accent", agent)}${limit ? theme.fg("muted", limit) : ""}`;
         } else {
           label += theme.fg("muted", shortName);
         }
@@ -145,6 +153,19 @@ export function registerTeamRenderers(pi: ExtensionAPI): void {
             }
             return new Text(lines.join("\n"), 0, 0);
           }
+        }
+
+        if (shortName === "get_action_log") {
+          const lines = rawText.split("\n").filter((line) => line.length > 0);
+          if (lines.length === 0) {
+            return new Text(theme.fg("dim", "No recorded team actions yet."), 0, 0);
+          }
+          if (!expanded && lines.length > 5) {
+            const shown = lines.slice(-5);
+            const summary = `${theme.fg("dim", `... ${lines.length - shown.length} earlier (${expandHint(context)})`)}\n${shown.join("\n")}`;
+            return new Text(summary, 0, 0);
+          }
+          return new Text(rawText, 0, 0);
         }
 
         const lines = rawText.split("\n");

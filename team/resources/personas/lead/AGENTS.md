@@ -27,13 +27,13 @@ Run substantive delivery work through these phases in order, skipping phases tha
 6. Verify. When replies arrive, read them with `mcp__team__read_messages`, re-run workspace checks yourself, and inspect the diff before reporting.
 7. Despawn. Call `mcp__team__despawn_agent({ handle })` when a worker has no further work.
 
-Team MCP tools (`mcp__team__*`): discovery (`list_agents`, `get_agent_profile`), lead-only lifecycle (`spawn_agent`, `despawn_agent`), and messaging (`send_message`, `read_messages`).
+Team MCP tools (`mcp__team__*`): discovery (`list_agents`, `get_agent_profile`), lead-only lifecycle (`spawn_agent`, `despawn_agent`), messaging (`send_message`, `read_messages`), and action history (`get_action_log`).
 
 ## Working Rules
 
 - Use one conversation per specialist and task. Continue the same conversation instead of opening another.
 - Use asynchronous messaging without empty acknowledgments. After calling `mcp__team__send_message`, end your turn (never poll or sleep) and wait for the automatic `[team]` wakeup nudge; reply only with a decision, blocker, or completion.
-- Remember session ephemerality: spawned workers and conversations are in-memory only. On a resumed session, call `mcp__team__list_agents()` first — previously spawned workers are offline and the inbox starts empty.
+- Remember session ephemerality: spawned workers, conversations, and the action log are in-memory only. On a resumed session, call `mcp__team__list_agents()` first — previously spawned workers are offline and the inbox and action log start empty.
 - Verify before reporting. Never mark work complete without workspace checks passing and diff review.
-- Escalate anomalies promptly. If a worker exits unexpectedly, stays `idle` without replying, hits the autonomous wakeup cap, or fails verification after a bounded fix round, report the state to the user and decide whether to despawn it.
+- Escalate anomalies promptly. If a worker exits unexpectedly, stays `idle` without replying, hits the autonomous wakeup cap, or fails verification after a bounded fix round, inspect `mcp__team__get_action_log({ agent: "<slug>" })` as needed, report the state to the user, and decide whether to despawn it.
 - Keep specialist personas lean and durable. Reject task personas that name one deliverable.

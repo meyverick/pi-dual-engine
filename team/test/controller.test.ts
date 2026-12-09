@@ -763,4 +763,89 @@ describe("lead persona flag, resolution, injection, and memory", () => {
     await ctrl2.onSessionShutdown(untrusted.ctx);
     controllers.pop();
   });
+
+  test("records foreground tool executions in hub mode under foregroundHandle and no-ops in worker mode", async () => {
+    const cwd = makeDir();
+    writeLeadPersona(cwd);
+
+    // 1. Lead hub mode records under "lead"
+    const leadPi = makeFakePi({ lead: true }) as unknown as ExtensionAPI;
+    const { ctx: leadCtx } = makeCtx(cwd, { trusted: true });
+    const leadCtrl = new TeamRuntimeController(leadPi, { env: {} });
+    await leadCtrl.onSessionStart(leadCtx);
+    controllers.push({ ctrl: leadCtrl, ctx: leadCtx });
+
+    leadCtrl.onToolExecutionStart({
+      toolCallId: "fg-1",
+      toolName: "bash",
+      args: { command: "bun test" },
+    });
+    leadCtrl.onToolExecutionEnd({
+      toolCallId: "fg-1",
+      toolName: "bash",
+      isError: false,
+      durationMs: 42,
+    });
+
+    const leadEntries = leadCtrl.hub?.actionLog.query().entries ?? [];
+    expect(leadEntries).toHaveLength(1);
+    expect(leadEntries[0]).toMatchObject({
+      agent: "lead",
+      kind: "tool",
+      action: "bash",
+      summary: "bash: bun test",
+      status: "ok",
+      duration_ms: 42,
+    });
+    await leadCtrl.onSessionShutdown(leadCtx);
+    controllers.pop();
+
+    // 2. Plain hub mode records under "main"
+    const mainPi = makeFakePi({}) as unknown as ExtensionAPI;
+    const { ctx: mainCtx } = makeCtx(cwd, { trusted: true });
+    const mainCtrl = new TeamRuntimeController(mainPi, { env: {} });
+    await mainCtrl.onSessionStart(mainCtx);
+    controllers.push({ ctrl: mainCtrl, ctx: mainCtx });
+
+    mainCtrl.onToolExecutionStart({
+      toolCallId: "fg-2",
+      toolName: "read",
+      args: { path: "README.md" },
+    });
+    mainCtrl.onToolExecutionEnd({
+      toolCallId: "fg-2",
+      toolName: "read",
+      isError: true,
+      durationMs: 5,
+    });
+
+    const mainEntries = mainCtrl.hub?.actionLog.query().entries ?? [];
+    expect(mainEntries).toHaveLength(1);
+    expect(mainEntries[0]).toMatchObject({
+      agent: "main",
+      kind: "tool",
+      action: "read",
+      summary: "read README.md",
+      status: "error",
+      duration_ms: 5,
+    });
+    await mainCtrl.onSessionShutdown(mainCtx);
+    controllers.pop();
+
+    // 3. Worker mode is a safe no-op
+    const workerPi = makeFakePi({}) as unknown as ExtensionAPI;
+    const workerCtrl = new TeamRuntimeController(workerPi, {
+      env: {
+        PI_TEAM_HUB_URL: "http://127.0.0.1:19999",
+        PI_TEAM_TOKEN: "tok",
+        PI_TEAM_AGENT: "backend",
+        PI_TEAM_SESSION_ID: "sess-1",
+      },
+    });
+    expect(workerCtrl.isWorkerMode).toBe(true);
+    expect(() => {
+      workerCtrl.onToolExecutionStart({ toolCallId: "w-1", toolName: "bash", args: { command: "ls" } });
+      workerCtrl.onToolExecutionEnd({ toolCallId: "w-1", toolName: "bash", isError: false, durationMs: 1 });
+    }).not.toThrow();
+  });
 });

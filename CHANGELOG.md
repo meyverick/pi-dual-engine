@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-09
+
+### Added
+- `pi-team`: add the read-only `get_action_log({ agent?, limit? })` MCP tool (exposed to both `main`/`lead` and spawned workers) backed by a bounded in-memory `ActionLogStore` (1,000-entry ring buffer) capturing foreground tool executions, worker RPC tool executions, worker lifecycle transitions (`online`, `despawned`, `exited`), and team messages with ISO-8601 timestamps, `@handle` and `main`/`lead` alias filtering, optional `limit` (returning all retained matches when omitted), self-exclusion, and `mcp__team__get_action_log` TUI rendering.
+- `pi-team`: update packaged `lead` persona, `team-tasking`, `coordination-norms.md`, and `wiki/index.md` to document `get_action_log` usage, anti-polling rules, and session ephemerality.
+
 ## 0.3.0 - 2026-12-08
 
 ### Added

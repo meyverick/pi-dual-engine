@@ -57,6 +57,9 @@ Validation rules (`src/frontmatter.ts` & `src/roster.ts`):
 | `despawn_agent({ handle })` | Foreground only | Aborts active work if busy, closes worker `stdin` for clean disposal, and removes the worker. |
 | `send_message({ to, body, topic? })` | All sessions | Async/non-blocking delivery to live handles (`@lead` / `@main` or spawned specialists), auto-creating or continuing an in-memory conversation. Rejects unspawned slugs with guidance to call `spawn_agent` first. |
 | `read_messages({ conversation?, after_id?, limit? })` | All sessions | Lists active conversations and unread counts when `conversation` is omitted, or reads paginated messages and advances `read_cursor`. |
+| `get_action_log({ agent?, limit? })` | All sessions | Read-only chronological session action log (tool executions, worker lifecycle transitions, and team messages). Optional `agent` filters to one member (accepts `@handle` and `main`/`lead` aliases); optional `limit` returns the last `limit` matching entries (omitting `limit` returns all retained matches). |
+
+Action log retention: `ActionLogStore` is an in-memory, per-session ring buffer (default capacity 1,000 entries; never persisted to disk). `get_action_log` excludes itself from recording and suppresses duplicate `tool` entries for successful `send_message` calls (recorded as `message` events).
 
 ## 4. Runtime Internals
 

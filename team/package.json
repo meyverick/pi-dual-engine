@@ -1,6 +1,6 @@
 {
   "name": "@meyverick/pi-team",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Unified specialist agent catalog (./.agents/), RPC worker spawner, and in-memory MCP team messaging for Pi.",
   "license": "MIT",
   "author": "meyverick",

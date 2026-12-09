@@ -33,6 +33,21 @@ export type SpawnChildOptions = {
   readonly env: NodeJS.ProcessEnv;
 };
 
+export type WorkerToolStartEvent = {
+  readonly handle: string;
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly args?: unknown;
+};
+
+export type WorkerToolEndEvent = {
+  readonly handle: string;
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly isError: boolean;
+  readonly durationMs?: number;
+};
+
 export type WorkerManagerOptions = {
   readonly projectDir: string;
   readonly getHubEndpoint: () => { readonly url: string; readonly token: string };
@@ -46,6 +61,11 @@ export type WorkerManagerOptions = {
   readonly onRegisterWorkerSession?: (hubSessionId: string, handle: string) => void;
   readonly onUnregisterWorkerSession?: (hubSessionId: string, handle: string) => void;
   readonly onStateChange?: () => void;
+  readonly onWorkerOnline?: (handle: string) => void;
+  readonly onWorkerDespawned?: (handle: string) => void;
+  readonly onWorkerExit?: (handle: string) => void;
+  readonly onWorkerToolStart?: (event: WorkerToolStartEvent) => void;
+  readonly onWorkerToolEnd?: (event: WorkerToolEndEvent) => void;
   readonly onUnexpectedExit?: (
     handle: string,
     code: number | null,
@@ -125,6 +145,11 @@ export class WorkerManager {
   private readonly onRegisterWorkerSession?: (hubSessionId: string, handle: string) => void;
   private readonly onUnregisterWorkerSession?: (hubSessionId: string, handle: string) => void;
   private readonly onStateChange?: () => void;
+  private readonly onWorkerOnline?: (handle: string) => void;
+  private readonly onWorkerDespawned?: (handle: string) => void;
+  private readonly onWorkerExit?: (handle: string) => void;
+  private readonly onWorkerToolStart?: (event: WorkerToolStartEvent) => void;
+  private readonly onWorkerToolEnd?: (event: WorkerToolEndEvent) => void;
   private readonly onUnexpectedExit?: (
     handle: string,
     code: number | null,
@@ -149,6 +174,11 @@ export class WorkerManager {
     this.onRegisterWorkerSession = options.onRegisterWorkerSession;
     this.onUnregisterWorkerSession = options.onUnregisterWorkerSession;
     this.onStateChange = options.onStateChange;
+    this.onWorkerOnline = options.onWorkerOnline;
+    this.onWorkerDespawned = options.onWorkerDespawned;
+    this.onWorkerExit = options.onWorkerExit;
+    this.onWorkerToolStart = options.onWorkerToolStart;
+    this.onWorkerToolEnd = options.onWorkerToolEnd;
     this.onUnexpectedExit = options.onUnexpectedExit;
   }
 
@@ -184,6 +214,7 @@ export class WorkerManager {
     if (!worker.ready) {
       worker.ready = true;
       worker.resolveReady?.();
+      this.onWorkerOnline?.(worker.handle);
       this.onStateChange?.();
     }
     return true;
@@ -309,6 +340,7 @@ export class WorkerManager {
       const wasReady = worker.ready;
       const wasClosing = worker.closing;
       cleanupFromMaps();
+      this.onWorkerExit?.(persona.slug);
       resolveExit();
       this.onStateChange?.();
 
@@ -322,7 +354,9 @@ export class WorkerManager {
         return;
       }
 
-      if (!wasClosing) {
+      if (wasClosing) {
+        this.onWorkerDespawned?.(persona.slug);
+      } else {
         this.onUnexpectedExit?.(persona.slug, code, signal, stderrTail.trim());
       }
     });
@@ -372,7 +406,14 @@ export class WorkerManager {
 
   private handleRpcStdoutLine(worker: ManagedWorker, line: string): void {
     try {
-      const event = JSON.parse(line) as { type?: unknown };
+      const event = JSON.parse(line) as {
+        type?: unknown;
+        toolCallId?: unknown;
+        toolName?: unknown;
+        args?: unknown;
+        isError?: unknown;
+        durationMs?: unknown;
+      };
       if (event.type === "agent_start" && worker.activity !== "working") {
         worker.activity = "working";
         this.onStateChange?.();
@@ -382,6 +423,29 @@ export class WorkerManager {
       ) {
         worker.activity = "idle";
         this.onStateChange?.();
+      } else if (event.type === "tool_execution_start") {
+        const toolCallId = typeof event.toolCallId === "string" ? event.toolCallId : undefined;
+        const toolName = typeof event.toolName === "string" ? event.toolName : undefined;
+        if (toolCallId && toolName) {
+          this.onWorkerToolStart?.({
+            handle: worker.handle,
+            toolCallId,
+            toolName,
+            args: event.args,
+          });
+        }
+      } else if (event.type === "tool_execution_end") {
+        const toolCallId = typeof event.toolCallId === "string" ? event.toolCallId : undefined;
+        const toolName = typeof event.toolName === "string" ? event.toolName : undefined;
+        if (toolCallId && toolName) {
+          this.onWorkerToolEnd?.({
+            handle: worker.handle,
+            toolCallId,
+            toolName,
+            isError: Boolean(event.isError),
+            durationMs: typeof event.durationMs === "number" ? event.durationMs : undefined,
+          });
+        }
       }
     } catch {
       // Ignore malformed stdout lines.

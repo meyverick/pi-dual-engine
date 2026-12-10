@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.5.1 - 2026-12-10
+
+### Changed
+- `pi-team`: update `team-apply` so `@lead` is the sole local committer at verified milestones (creating a dedicated explicit-path Phase 3 roster commit and a Phase 6 clean-exit change commit inside git repos, leaving incomplete work uncommitted on escalation) while keeping spawned specialists forbidden from committing and keeping `openspec archive` and `git push` forbidden.
+
 ## 0.5.0 - 2026-12-10
 
 ### Added

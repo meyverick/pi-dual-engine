@@ -1,6 +1,6 @@
 ---
 name: team-apply
-description: Autonomously deliver an already-planned OpenSpec change unattended through @lead by orchestrating team-staffing, conditional non-destructive team-authoring, wave-based team-tasking, and a bounded openspec-verify-change fix loop until zero findings remain. Use when an OpenSpec change has planning artifacts ready to apply across specialist agents. Do NOT use for brainstorming or planning new changes, archiving changes, committing or pushing git history, or standalone non-OpenSpec tasking (use team-tasking).
+description: Autonomously deliver an already-planned OpenSpec change unattended through @lead by orchestrating team-staffing, conditional non-destructive team-authoring, wave-based team-tasking, and a bounded openspec-verify-change fix loop until zero findings remain. Use when an OpenSpec change has planning artifacts ready to apply across specialist agents. Do NOT use for brainstorming or planning new changes, archiving changes, pushing git history, or standalone non-OpenSpec tasking (use team-tasking).
 ---
 
 # Unattended OpenSpec Team Delivery (`team-apply`)
@@ -11,7 +11,7 @@ Orchestrates an already-planned OpenSpec change end to end without routine user 
 
 ## Autonomy and Escalation Contract
 
-Invoking `team-apply` authorizes `@lead` to run unattended across staffing, non-destructive authoring (`CREATE AGENT`, `UPGRADE AGENT`, `SPLIT AGENT`, `PROMOTE SKILL`), worker lifecycle (`mcp__team__spawn_agent` / `mcp__team__despawn_agent`), wave delegation (`team-tasking`), lead-only `tasks.md` tracking, and up to **10** verify-fix rounds.
+Invoking `team-apply` authorizes `@lead` to run unattended across staffing, non-destructive authoring (`CREATE AGENT`, `UPGRADE AGENT`, `SPLIT AGENT`, `PROMOTE SKILL`), worker lifecycle (`mcp__team__spawn_agent` / `mcp__team__despawn_agent`), wave delegation (`team-tasking`), lead-only `tasks.md` tracking, up to **10** verify-fix rounds, and lead-only explicit-path local commits at verified milestones (Phases 3 and 6).
 
 **Hard-Stop Escalations (pause and ask the user immediately):**
 - OpenSpec root is missing (`root: null`), a declared store cannot be resolved, change selection is ambiguous, `openspec validate` fails, `openspec instructions apply` reports `state: "blocked"` or `missingArtifacts`, or `lifecycleError` is present.
@@ -19,7 +19,7 @@ Invoking `team-apply` authorizes `@lead` to run unattended across staffing, non-
 - Implementation or verification reveals a spec/design contradiction, missing requirement, or scope expansion—never silently drop, narrow, or defer specified behavior.
 - A specialist exits unexpectedly, stays `idle` without replying, hits the autonomous wakeup cap, repeats identical unresolved findings with no progress across consecutive verify rounds, or still has findings after **10** verify-fix rounds.
 
-**Strict Non-Goals:** Never run `openspec archive`, `git commit`, or `git push` during `team-apply`. Never implement product code directly as `@lead` beyond trivial coordination edits (such as ticking verified checkboxes in `tasks.md`).
+**Strict Non-Goals:** Never run `openspec archive` or `git push` during `team-apply`. Only `@lead` may run `git commit` locally at verified milestones (never spawned specialists, never `git add -A` or `git add .`, never `--no-verify` or `--amend`, and never on escalation). Never implement product code directly as `@lead` beyond trivial coordination edits (such as ticking verified checkboxes in `tasks.md`).
 
 ---
 
@@ -54,6 +54,7 @@ Invoking `team-apply` authorizes `@lead` to run unattended across staffing, non-
 2. Follow every `team-authoring` phase and gate: run Phase 1 audit, log the concise change plan before editing, obey `Durable Role`, `Managed Folders Read-Only`, `Surgical Edits Only`, `Strict Frontmatter Contract`, and `Portability & Sanitization`, and complete Phase 4 verification (`mcp__team__list_agents()` zero diagnostics and `mcp__team__get_agent_profile({ slug })`).
 3. If `RETIRE / CONSOLIDATE` or a managed-folder conflict is encountered, stop and wait for explicit user approval.
 4. If any updated specialist currently has `status: "online"`, restart it (`mcp__team__despawn_agent({ handle })` followed by `mcp__team__spawn_agent({ slug })`) so the worker loads the updated persona and skills.
+5. **Local Roster Commit (Git Repos Only)**: If inside a git repository and Phase 3 created or updated `./.agents/` files, inspect `git status`, stage ONLY the explicit `./.agents/` paths touched in Phase 3 (never `git add -A`, `git add .`, `--no-verify`, or `--amend`), and create a dedicated local roster commit before Phase 4 waves begin so feature diffs remain free of roster noise. Skip cleanly if not inside a git repository.
 
 ---
 
@@ -107,18 +108,20 @@ Initialize `round = 0` and track the set of unresolved findings from each pass t
 
 1. **On Clean Completion**:
    - If `lifecycle.completed` was present in the Phase 1 apply instructions, handle it once following `lifecycle.handling`.
+   - **Local Change Commit (Git Repos Only)**: If inside a git repository, inspect `git status`, stage ONLY the explicit paths belonging to the verified change (implementation, tests, docs, `tasks.md`—never `git add -A`, `git add .`, `--no-verify`, or `--amend`), and create a local commit. Skip cleanly outside a git repository. If a pre-commit hook fails, either delegate a bounded fix (within the Phase 5 budget) or escalate with the working tree uncommitted.
    - Despawn every online worker via `mcp__team__despawn_agent({ handle })`.
    - Output a structured final summary containing:
      - Change name and schema
      - Staffing audit outcome and any specialists created or upgraded via `team-authoring`
      - Waves completed and task progress (`N/N` `all_done`)
      - Verify-fix rounds executed (`round/10`) and final clean scorecard (`0 CRITICAL`, `0 WARNING`, `0 SUGGESTION`, workspace checks passing)
-     - Confirmation that all workers were despawned and the change is ready for user review and archive
+     - Local commit hash(es) created in Phases 3 and 6 (or note if skipped outside a git repository)
+     - Confirmation that all workers were despawned, neither `openspec archive` nor `git push` was run, and the change is ready for user review and archive
 2. **On Escalation or Hard-Stop**:
    - Inspect `mcp__team__get_action_log({ agent })` for any anomalous worker as needed.
    - Despawn online workers cleanly via `mcp__team__despawn_agent({ handle })` so no idle workers remain.
-   - Do NOT handle `lifecycle.completed`.
-   - Report completed progress, exact blocking reason or remaining verification findings, and concrete next-step options to the user.
+   - Do NOT handle `lifecycle.completed` and do NOT commit incomplete feature work (leave the working tree inspectable so the user can fix or discard it).
+   - Report completed progress, exact blocking reason or remaining verification findings, any already-committed Phase 3 roster hash, and concrete next-step options to the user.
 
 ---
 
@@ -128,4 +131,5 @@ Initialize `round = 0` and track the set of unresolved findings from each pass t
 - **Parallel `tasks.md` races**: Allowing specialists to tick checkboxes causes write collisions and premature checkoffs before lead verification. Keep `tasks.md` edits exclusively on `@lead`.
 - **Cosmetic ping-pong under `SUGGESTION == 0`**: Re-verifying stylistic suggestions without checking convergence can oscillate indefinitely. Compare findings round-over-round and trigger the stagnation guard if identical findings repeat without progress.
 - **Stale online workers after Phase 3 authoring**: Updating a running specialist's `AGENTS.md` or `skills/` does not reload its live session. Always despawn and respawn any modified online worker before Phase 4.
+- **Pre-existing dirty edits and commit hooks**: Always check `git status` and stage only explicit paths belonging to Phase 3 or the applied change so unrelated dirty worktree edits stay untouched. If unrelated user edits overlap the same files or a pre-commit hook cannot be cleanly satisfied without bypassing hooks, stop without `--no-verify` and escalate with the uncommitted diff intact.
 - **Session ephemerality on resume**: Spawned workers, conversations, and the action log live in memory only. On a resumed session, call `mcp__team__list_agents()` first and check current OpenSpec progress before re-spawning only the specialists needed for remaining work.

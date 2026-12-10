@@ -22,8 +22,9 @@ const COMMON_FORBIDDEN = [
   /\bmcp__messenger__/,
   /\bmcp__team__list_team\b/,
   /--agent\b/,
-  /\bopenspec\b/i,
 ];
+
+const METHODOLOGY_AGNOSTIC_FORBIDDEN = [...COMMON_FORBIDDEN, /\bopenspec\b/i];
 
 type ManagedSkillExpectation = {
   readonly name: string;
@@ -34,10 +35,36 @@ type ManagedSkillExpectation = {
 
 const COORDINATOR_SKILLS: ManagedSkillExpectation[] = [
   {
+    name: "team-apply",
+    forbidden: [...COMMON_FORBIDDEN, /\/skill:/],
+    bodyIncludes: [
+      "openspec list --json",
+      "openspec status --change",
+      "openspec validate",
+      "openspec instructions apply",
+      "openspec-verify-change",
+      "team-staffing",
+      "team-authoring",
+      "team-tasking",
+      "mcp__team__spawn_agent",
+      "mcp__team__despawn_agent",
+      "mcp__team__read_messages",
+      "mcp__team__get_action_log",
+      "RETIRE / CONSOLIDATE",
+      ".pi-team-managed.json",
+      "SUGGESTION == 0",
+      "round >= 10",
+      "PI_TEAM_MAX_AUTO_TURNS",
+      "## Gotchas",
+    ],
+  },
+  {
     name: "team-authoring",
-    forbidden: [...COMMON_FORBIDDEN, /differently named persona/i],
+    forbidden: [...METHODOLOGY_AGNOSTIC_FORBIDDEN, /differently named persona/i],
     bodyIncludes: [
       "Interactive Approval",
+      "unattended orchestrating workflow",
+      "RETIRE / CONSOLIDATE",
       "Direct Roster Ownership",
       "Managed Folders Read-Only",
       ".pi-team-managed.json",
@@ -52,7 +79,7 @@ const COORDINATOR_SKILLS: ManagedSkillExpectation[] = [
   },
   {
     name: "team-staffing",
-    forbidden: [...COMMON_FORBIDDEN, /\/skill:/],
+    forbidden: [...METHODOLOGY_AGNOSTIC_FORBIDDEN, /\/skill:/],
     bodyIncludes: [
       "mcp__team__list_agents()",
       "mcp__team__get_agent_profile({ slug })",
@@ -63,6 +90,7 @@ const COORDINATOR_SKILLS: ManagedSkillExpectation[] = [
       "Durable Role",
       ".pi-team-managed.json",
       "team-authoring",
+      "unattended orchestrating workflow",
       "launch: foreground",
       "scans disk fresh on every call",
       "## Gotchas",
@@ -70,7 +98,7 @@ const COORDINATOR_SKILLS: ManagedSkillExpectation[] = [
   },
   {
     name: "team-tasking",
-    forbidden: COMMON_FORBIDDEN,
+    forbidden: METHODOLOGY_AGNOSTIC_FORBIDDEN,
     bodyIncludes: [
       "mcp__team__list_agents()",
       'mcp__team__get_agent_profile({ slug: "<slug>" })',
@@ -80,6 +108,7 @@ const COORDINATOR_SKILLS: ManagedSkillExpectation[] = [
       "End your turn after dispatching",
       "has_more",
       "single bounded fix round",
+      "active orchestrating workflow",
     ],
     bodyExcludes: ["mcp__team__spawn_agent", "mcp__team__despawn_agent"],
   },

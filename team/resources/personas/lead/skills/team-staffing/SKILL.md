@@ -33,7 +33,7 @@ Read-only analysis run by the lead that maps a clarified request onto the projec
    - **Roster Health**: Any `diagnostics` reported by `mcp__team__list_agents()`.
    - **Staffing Matrix**: Table of `Capability | Status (Ready / Needs Upgrade / Missing Role) | Specialist (@slug) | Notes`.
    - **Recommended Next Step**:
-     - If any **Needs Upgrade** or **Missing Role** items exist, ask the user whether to apply them via `team-authoring` before scoping and delegating work.
+     - If any **Needs Upgrade** or **Missing Role** items exist, ask the user whether to apply them via `team-authoring` before scoping and delegating work (unless an active unattended orchestrating workflow already authorized non-destructive roster updates, in which case hand off directly to `team-authoring`).
      - If all needed roles are **Ready**, say so and proceed to scoping and delegation with `team-tasking`.
 
 ---

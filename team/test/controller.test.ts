@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { TEAM_NUDGE_CUSTOM_TYPE, TeamRuntimeController } from "../src/hooks.ts";
+import { DEFAULT_MAX_AUTO_TURNS, TEAM_NUDGE_CUSTOM_TYPE, TeamRuntimeController } from "../src/hooks.ts";
 import { MCP_RUNTIME_REGISTER_EVENT, MCP_RUNTIME_TOOL_CALL_EVENT } from "../src/mcp-registration.ts";
 import { reconcileProjectSkills } from "../src/project-skills.ts";
 import { ENV_HUB_TOKEN, ENV_HUB_URL, ENV_WORKER_AGENT, ENV_WORKER_SESSION_ID } from "../src/workers.ts";
@@ -620,6 +620,93 @@ describe("TeamRuntimeController (Hub Mode vs Worker Mode)", () => {
     expect(sentMessages).toHaveLength(0);
 
     await ctrl.onSessionShutdown(printCtx);
+    controllers.pop();
+  });
+
+  test("default autonomous wakeup cap allows 40 consecutive wakeups before suppressing", async () => {
+    expect(DEFAULT_MAX_AUTO_TURNS).toBe(40);
+    const cwd = makeDir();
+    const sentMessages: unknown[] = [];
+    const notices: { message: string; type?: string }[] = [];
+
+    const fakePi = {
+      registerMcpServer() {},
+      unregisterMcpServer() {},
+      sendMessage(msg: unknown) {
+        sentMessages.push(msg);
+      },
+    } as unknown as ExtensionAPI;
+
+    const fakeCtx = {
+      cwd,
+      mode: "tui",
+      hasUI: true,
+      isIdle: () => true,
+      isProjectTrusted: () => true,
+      sessionManager: {
+        getSessionFile: () => join(cwd, "main.jsonl"),
+        getSessionDir: () => cwd,
+      },
+      ui: {
+        setStatus() {},
+        notify(message: string, type?: string) {
+          notices.push({ message, type });
+        },
+      },
+    } as unknown as ExtensionContext;
+
+    const ctrl = new TeamRuntimeController(fakePi, {
+      env: {},
+      reconcileSkillsFn: (options) => ({
+        projectRoot: options.cwd,
+        skillsRoot: join(options.cwd, ".agents", "skills"),
+        personasRoot: join(options.cwd, ".agents"),
+        personaResults: [],
+        retiredResults: [],
+      }),
+    });
+    await ctrl.onSessionStart(fakeCtx);
+    controllers.push({ ctrl, ctx: fakeCtx });
+
+    const hub = ctrl.hub;
+    if (!hub) throw new Error("Expected hub");
+
+    for (let i = 1; i <= DEFAULT_MAX_AUTO_TURNS; i += 1) {
+      const sent = hub.conversations.sendMessage({
+        sender: "backend",
+        to: ["main"],
+        topic: "unattended-run",
+        body: `Update ${i}`,
+      });
+      await ctrl.handleIncomingMessage({
+        conversation: sent.conversation,
+        sender: "backend",
+        messageId: sent.message.id,
+        participants: sent.participants,
+      });
+    }
+
+    expect(sentMessages).toHaveLength(DEFAULT_MAX_AUTO_TURNS);
+    expect(ctrl.stateSnapshot.autonomousCount).toBe(DEFAULT_MAX_AUTO_TURNS);
+    expect(notices.filter((n) => n.type === "warning")).toHaveLength(0);
+
+    const overflow = hub.conversations.sendMessage({
+      sender: "backend",
+      to: ["main"],
+      topic: "unattended-run",
+      body: "Update 41",
+    });
+    await ctrl.handleIncomingMessage({
+      conversation: overflow.conversation,
+      sender: "backend",
+      messageId: overflow.message.id,
+      participants: overflow.participants,
+    });
+
+    expect(sentMessages).toHaveLength(DEFAULT_MAX_AUTO_TURNS);
+    expect(notices.some((n) => n.type === "warning" && n.message.includes("(40)"))).toBe(true);
+
+    await ctrl.onSessionShutdown(fakeCtx);
     controllers.pop();
   });
 

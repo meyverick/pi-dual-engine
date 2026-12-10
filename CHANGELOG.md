@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.5.0 - 2026-12-10
+
+### Added
+- `pi-team`: add the `team-apply` coordinator skill to the packaged `lead` persona, which delivers an already-planned OpenSpec change unattended by orchestrating `team-staffing`, conditional non-destructive `team-authoring`, wave-based `team-tasking`, and a bounded `openspec-verify-change` fix loop; refresh the other lead skills, persona, README, and wiki to match.
+
 ## 0.4.1 - 2026-12-10
 
 ### Changed

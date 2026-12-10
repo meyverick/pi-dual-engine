@@ -31,7 +31,7 @@ When `pi-team` spawns a specialist worker, it stacks instructions additively and
 
 | Gate | Enforcement Rule |
 | ----- | ----- |
-| `Interactive Approval` | Always run Phase 1 (Audit) and present a concise change plan (target slugs, operation, role boundaries, optional `metadata`, files to create/edit/remove) before writing any file. Wait for explicit user approval unless the user already approved the exact scope in the current request. |
+| `Interactive Approval` | Always run Phase 1 (Audit) and present a concise change plan (target slugs, operation, role boundaries, optional `metadata`, files to create/edit/remove) before writing any file. Wait for explicit user approval unless the user already approved the exact scope in the current request, or an active unattended orchestrating workflow explicitly authorized non-destructive operations (`CREATE AGENT`, `UPGRADE AGENT`, `SPLIT AGENT`, `PROMOTE SKILL`). Destructive `RETIRE / CONSOLIDATE` operations and managed-folder conflicts ALWAYS require explicit user approval. |
 | `Direct Roster Ownership` | Every user-owned specialist persona and skill under `./.agents/` is directly inspectable and editable upon explicit user approval, without requiring extra ownership markers. |
 | `Managed Folders Read-Only` | Any folder under `./.agents/` carrying a `.pi-team-managed.json` marker **and every nested folder or file inside it** (such as `./.agents/lead/skills/*`) is package-owned, non-customizable, and read-only. Never edit, upgrade, split, or promote into a managed tree; the next session start resets any drift. Decline requests to modify `lead` cleanly (never suggest a differently named replacement lead persona); route custom workflows to a differently named shared skill under `./.agents/skills/` and domain work to specialist personas under `./.agents/<slug>/`. |
 | `Surgical Edits Only` | Re-read every existing `./.agents/<slug>/AGENTS.md` or `SKILL.md` immediately before editing and apply minimal `SEARCH/REPLACE` deltas; never blind-overwrite existing refinements. |
@@ -75,7 +75,7 @@ Because `pi-team` stacks `./.agents/<slug>/AGENTS.md` *after* the global ruleboo
 
 ### Phase 3: Approval & Surgical Mutation
 
-1. Present the proposed operation, target paths, exact frontmatter (`name`, `description`, optional `metadata`), and role boundaries to the user and obtain explicit approval.
+1. Present the proposed operation, target paths, exact frontmatter (`name`, `description`, optional `metadata`), and role boundaries and obtain explicit user approval (or log the concise plan and proceed when an active unattended orchestrating workflow explicitly authorized a non-destructive operation; always wait for explicit user approval on `RETIRE / CONSOLIDATE` or managed-folder conflicts).
 2. Execute minimal, clean writes:
    * Choose a non-reserved directory `<slug>` (not `main`, `lead`, or `skills`) matching frontmatter `name` (lowercase kebab-case; see `references/agent-blueprint.md`).
    * Craft `description` as a peer-routing contract (positive ownership + collaboration interfaces + negative delegation boundaries) because the lead and peer workers see *only* `description` + `metadata` + skill summaries via `mcp__team__*` and never the `AGENTS.md` body.

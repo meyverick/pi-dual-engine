@@ -68,7 +68,7 @@ beforeEach(() => {
         "",
       ].join("\n"),
     );
-    for (const skill of ["team-authoring", "team-staffing", "team-tasking"]) {
+    for (const skill of ["team-apply", "team-authoring", "team-staffing", "team-tasking"]) {
       writeSkillSource(persona, skill, `# ${skill}\n`);
     }
   }
@@ -88,7 +88,7 @@ describe("reconcileProjectSkills", () => {
       const dir = personaTarget(persona);
       expect(existsSync(join(dir, "AGENTS.md"))).toBe(true);
       expect(existsSync(join(dir, MANAGED_MARKER_FILE))).toBe(true);
-      for (const skill of ["team-authoring", "team-staffing", "team-tasking"]) {
+      for (const skill of ["team-apply", "team-authoring", "team-staffing", "team-tasking"]) {
         expect(existsSync(join(dir, "skills", skill, "SKILL.md"))).toBe(true);
       }
       const marker = JSON.parse(readFileSync(join(dir, MANAGED_MARKER_FILE), "utf8")) as {

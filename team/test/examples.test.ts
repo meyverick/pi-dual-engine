@@ -8,7 +8,7 @@ import { scanTeamRoster } from "../src/roster.ts";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const EXAMPLE_ROOT = resolve(__dirname, "..", "examples", "delivery-team");
 const AGENTS_ROOT = join(EXAMPLE_ROOT, ".agents");
-const MANAGED_COORDINATOR_SKILLS = ["team-authoring", "team-staffing", "team-tasking"];
+const MANAGED_COORDINATOR_SKILLS = ["team-apply", "team-authoring", "team-staffing", "team-tasking"];
 const FORBIDDEN_PATTERNS = [
   /\/Users\//,
   /C:\\/,

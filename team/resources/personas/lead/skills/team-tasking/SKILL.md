@@ -37,7 +37,7 @@ Delegates one bounded task through one specialist conversation, run by the lead.
    - If the specialist asks a clarifying question within lead authority, answer concisely in the same conversation and end your turn.
    - Once the specialist reports completion, re-run the workspace/task checks yourself and inspect the diff against the task's scope; use `mcp__team__get_action_log({ agent: "<slug>" })` when you also need to audit which tools or checks the specialist executed. The specialist's report alone is not proof.
    - If checks or scope boundaries fail on the first verification pass, send **one** concrete failure report (exact failing output or out-of-scope files) back in the same conversation and end your turn for a single bounded fix round.
-   - If a second verification pass fails, work remains incomplete, or blockers are reported, relay the state to the user; do not retry further.
+   - If a second verification pass fails, work remains incomplete, or blockers are reported, do not retry further inside `team-tasking`: relay the state to the user by default, or return second-pass verification failure state to an active orchestrating workflow that owns its own bounded retry budget (always escalate crashes, stalls, and hard blockers).
    - Once verified complete, report the outcome and leave the specialist running. The lead despawns it once it has no further work.
 
 ---

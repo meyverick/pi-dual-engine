@@ -26,6 +26,7 @@ import { type PendingNudgeResponse, TeamWorkerClient } from "./worker-client.ts"
 import { ENV_HUB_TOKEN, ENV_HUB_URL, ENV_WORKER_AGENT, ENV_WORKER_SESSION_ID } from "./workers.ts";
 
 export const ENV_MAX_AUTO_TURNS = "PI_TEAM_MAX_AUTO_TURNS";
+export const DEFAULT_MAX_AUTO_TURNS = 40;
 export const TEAM_NUDGE_CUSTOM_TYPE = "team-nudge";
 export const TEAM_PERSONA_ENTRY_TYPE = "pi-team.persona";
 export const PACKAGED_LEAD_LABEL = "pi-team:personas/lead/AGENTS.md";
@@ -134,7 +135,8 @@ export class TeamRuntimeController {
     this.pi = pi;
     this.env = deps.env ?? process.env;
     this.maxAutonomousWakeups =
-      deps.maxAutonomousWakeups ?? Math.max(1, Number(this.env[ENV_MAX_AUTO_TURNS] ?? 10));
+      deps.maxAutonomousWakeups ??
+      Math.max(1, Number(this.env[ENV_MAX_AUTO_TURNS] ?? DEFAULT_MAX_AUTO_TURNS));
     this.startHubFn = deps.startHubFn ?? startTeamHub;
     this.connectWorkerFn = deps.connectWorkerFn ?? TeamWorkerClient.connect;
     this.reconcileSkillsFn = deps.reconcileSkillsFn ?? reconcileProjectSkills;

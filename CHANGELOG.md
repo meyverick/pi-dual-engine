@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed
+- `pi-team`: register the session-only `team` MCP server (main session and spawned workers) through the `pi-mcp-adapter` runtime-register event when an adapter answers, sending no `exposure`/`lifecycle` (removing the per-start `ignored settings exposure: direct` warning), then make one best-effort, silently swallowed, bounded (3 s, unref'd and cleared on shutdown) `list_agents` warm-up call through the adapter's runtime-tool-call event so the server is connected and its tools are known before the first model turn without requiring `connect` first. When no adapter answers or it rejects the registration, fall back to Pi's `registerMcpServer` with `exposure: "direct"` and make no warm-up call; shutdown disposes the adapter registration or unregisters the fallback. No change to the MCP tools, their schemas, the roster, or the hub.
+
 ## 0.4.0 - 2026-12-09
 
 ### Added

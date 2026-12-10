@@ -464,9 +464,10 @@ async function main(): Promise<number> {
     return 1;
   }
 
-  // 2. Verify role-scoped MCP tool visibility on Main (6 tools) vs Worker (4 tools, no spawn/despawn)
+  // 2. Verify role-scoped MCP tool visibility on Main (7 tools) vs Worker (5 tools, no spawn/despawn)
   const expectedMainTools = [
     "mcp__team__despawn_agent",
+    "mcp__team__get_action_log",
     "mcp__team__get_agent_profile",
     "mcp__team__list_agents",
     "mcp__team__read_messages",
@@ -480,6 +481,7 @@ async function main(): Promise<number> {
   }
 
   const expectedWorkerTools = [
+    "mcp__team__get_action_log",
     "mcp__team__get_agent_profile",
     "mcp__team__list_agents",
     "mcp__team__read_messages",

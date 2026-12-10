@@ -13,6 +13,7 @@ import type { PendingNudgeItem } from "./conversations.ts";
 import { parseAndValidateAgentFrontmatter } from "./frontmatter.ts";
 import { type StartTeamHubOptions, startTeamHub, type TeamHubInstance } from "./hub.ts";
 import type { MessageCreatedEvent } from "./mcp.ts";
+import { registerTeamMcpServer, type TeamMcpServerHandle } from "./mcp-registration.ts";
 import { reconcileProjectSkills, resolvePackageRoot } from "./project-skills.ts";
 import {
   type AgentPersona,
@@ -120,7 +121,7 @@ export class TeamRuntimeController {
   sessionCwd: string | undefined;
 
   private lastCtx: ExtensionContext | undefined;
-  private mcpRegistered = false;
+  private mcpHandle: TeamMcpServerHandle | undefined;
   private workerStartupFailed = false;
   private missingAgentsFileWarned = false;
   private unreadTotal = 0;
@@ -152,7 +153,7 @@ export class TeamRuntimeController {
       unreadTotal: this.unreadTotal,
       autonomousCount: this.autonomousCount,
       abortedPaused: this.abortedPaused,
-      mcpRegistered: this.mcpRegistered,
+      mcpRegistered: this.mcpHandle !== undefined,
     };
   }
 
@@ -359,16 +360,16 @@ export class TeamRuntimeController {
       });
 
       this.hub = hub;
-      this.pi.registerMcpServer("team", {
+      // Not awaited: registerTeamMcpServer starts the best-effort warm-up
+      // internally on the adapter path without holding up session start.
+      this.mcpHandle = registerTeamMcpServer(this.pi, {
         url: `${hub.baseUrl}/mcp`,
         headers: {
           Authorization: `Bearer ${hub.token}`,
           "X-Team-Session-Id": hub.mainSessionId,
         },
-        exposure: "direct",
         description: "Unified team specialist catalog, worker spawning, and async messaging.",
       });
-      this.mcpRegistered = true;
       this.refreshFooter(ctx);
     } catch (error) {
       if (this.isInteractiveHubUi(ctx)) {
@@ -419,16 +420,14 @@ export class TeamRuntimeController {
         },
       });
 
-      this.pi.registerMcpServer("team", {
+      this.mcpHandle = registerTeamMcpServer(this.pi, {
         url: `${hubUrl.replace(/\/+$/, "")}/mcp`,
         headers: {
           Authorization: `Bearer ${token}`,
           "X-Team-Session-Id": sessionId,
         },
-        exposure: "direct",
         description: "Unified team catalog and async peer messaging.",
       });
-      this.mcpRegistered = true;
     } catch (error) {
       this.workerStartupFailed = true;
       this.writeStderr(
@@ -699,13 +698,12 @@ export class TeamRuntimeController {
   }
 
   async onSessionShutdown(ctx: ExtensionContext): Promise<void> {
-    if (this.mcpRegistered) {
-      try {
-        this.pi.unregisterMcpServer("team");
-      } catch {
-        // Ignore already unregistered server.
-      }
-      this.mcpRegistered = false;
+    const mcpHandle = this.mcpHandle;
+    this.mcpHandle = undefined;
+    if (mcpHandle) {
+      // Disposes the adapter registration or unregisters the fallback; also
+      // clears any pending warm-up timer. Tolerates an already disposed handle.
+      await mcpHandle.dispose();
     }
 
     if (this.isInteractiveHubUi(ctx)) {

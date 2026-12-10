@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { TEAM_NUDGE_CUSTOM_TYPE, TeamRuntimeController } from "../src/hooks.ts";
+import { MCP_RUNTIME_REGISTER_EVENT, MCP_RUNTIME_TOOL_CALL_EVENT } from "../src/mcp-registration.ts";
 import { reconcileProjectSkills } from "../src/project-skills.ts";
 import { ENV_HUB_TOKEN, ENV_HUB_URL, ENV_WORKER_AGENT, ENV_WORKER_SESSION_ID } from "../src/workers.ts";
 
@@ -368,6 +369,185 @@ describe("TeamRuntimeController (Hub Mode vs Worker Mode)", () => {
     await workerCtrl.onSessionShutdown(rpcCtx);
     controllers.pop();
     expect(closedClient).toBe(true);
+  });
+
+  test("Hub Mode registers through the adapter when one answers, warms up with list_agents, and disposes on shutdown", async () => {
+    const cwd = makeDir();
+    const emitted: { channel: string; data: Record<string, unknown> }[] = [];
+    const registeredMcp: { name: string; config: Record<string, unknown> }[] = [];
+    const unregisteredMcp: string[] = [];
+    let adapterDisposed = 0;
+    const fakePi = {
+      events: {
+        emit(channel: string, data: Record<string, unknown>) {
+          emitted.push({ channel, data });
+          if (channel === MCP_RUNTIME_REGISTER_EVENT) {
+            data.result = {
+              ok: true,
+              registration: {
+                dispose: async () => {
+                  adapterDisposed += 1;
+                },
+              },
+            };
+          } else if (channel === MCP_RUNTIME_TOOL_CALL_EVENT) {
+            data.result = Promise.resolve({ ok: true, result: { content: [] } });
+          }
+        },
+        on() {
+          return () => {};
+        },
+      },
+      registerMcpServer(name: string, config: Record<string, unknown>) {
+        registeredMcp.push({ name, config });
+      },
+      unregisterMcpServer(name: string) {
+        unregisteredMcp.push(name);
+      },
+      sendMessage() {},
+    } as unknown as ExtensionAPI;
+    const ctx = {
+      cwd,
+      mode: "tui",
+      hasUI: true,
+      isIdle: () => true,
+      isProjectTrusted: () => true,
+      sessionManager: {
+        getSessionFile: () => join(cwd, "main.jsonl"),
+        getSessionDir: () => cwd,
+      },
+      ui: { setStatus() {}, notify() {} },
+    } as unknown as ExtensionContext;
+
+    const ctrl = new TeamRuntimeController(fakePi, {
+      env: {},
+      reconcileSkillsFn: (() => ({
+        projectRoot: cwd,
+        skillsRoot: join(cwd, ".agents", "skills"),
+        personasRoot: join(cwd, ".agents"),
+        personaResults: [],
+        retiredResults: [],
+      })) as never,
+    });
+    await ctrl.onSessionStart(ctx);
+    controllers.push({ ctrl, ctx });
+
+    expect(ctrl.hub).toBeDefined();
+    expect(ctrl.stateSnapshot.mcpRegistered).toBe(true);
+    expect(registeredMcp).toHaveLength(0);
+    const registerEmission = emitted.find((e) => e.channel === MCP_RUNTIME_REGISTER_EVENT);
+    expect(registerEmission?.data.name).toBe("team");
+    const definition = registerEmission?.data.definition as Record<string, unknown>;
+    expect(String(definition.url)).toContain("http://127.0.0.1:");
+    expect("exposure" in definition).toBe(false);
+    const warmups = emitted.filter((e) => e.channel === MCP_RUNTIME_TOOL_CALL_EVENT);
+    expect(warmups).toHaveLength(1);
+    expect(warmups[0]?.data).toMatchObject({ version: 1, server: "team", tool: "list_agents", args: {} });
+
+    await ctrl.onSessionShutdown(ctx);
+    controllers.pop();
+    expect(adapterDisposed).toBe(1);
+    expect(unregisteredMcp).toHaveLength(0);
+    expect(ctrl.stateSnapshot.mcpRegistered).toBe(false);
+  });
+
+  test("Worker Mode registers through the adapter when one answers, warms up, and disposes on shutdown", async () => {
+    const cwd = makeDir();
+    mkdirSync(join(cwd, ".agents", "backend"), { recursive: true });
+    writeFileSync(
+      join(cwd, ".agents", "backend", "AGENTS.md"),
+      ["---", "name: backend", "description: Backend specialist.", "---", "", "# Backend Worker Prompt"].join(
+        "\n",
+      ),
+      "utf8",
+    );
+    const emitted: { channel: string; data: Record<string, unknown> }[] = [];
+    const registeredMcp: { name: string; config: Record<string, unknown> }[] = [];
+    const unregisteredMcp: string[] = [];
+    let adapterDisposed = 0;
+    const fakePi = {
+      events: {
+        emit(channel: string, data: Record<string, unknown>) {
+          emitted.push({ channel, data });
+          if (channel === MCP_RUNTIME_REGISTER_EVENT) {
+            data.result = {
+              ok: true,
+              registration: {
+                dispose: async () => {
+                  adapterDisposed += 1;
+                },
+              },
+            };
+          } else if (channel === MCP_RUNTIME_TOOL_CALL_EVENT) {
+            data.result = Promise.resolve({ ok: true, result: { content: [] } });
+          }
+        },
+        on() {
+          return () => {};
+        },
+      },
+      registerMcpServer(name: string, config: Record<string, unknown>) {
+        registeredMcp.push({ name, config });
+      },
+      unregisterMcpServer(name: string) {
+        unregisteredMcp.push(name);
+      },
+      sendMessage() {},
+    } as unknown as ExtensionAPI;
+    const rpcCtx = {
+      cwd,
+      mode: "rpc",
+      hasUI: true,
+      isIdle: () => true,
+      isProjectTrusted: () => true,
+      sessionManager: {},
+      ui: {
+        setStatus() {
+          throw new Error("Worker must never call ctx.ui.setStatus");
+        },
+        notify() {
+          throw new Error("Worker must never call ctx.ui.notify");
+        },
+      },
+    } as unknown as ExtensionContext;
+
+    const workerCtrl = new TeamRuntimeController(fakePi, {
+      env: {
+        [ENV_HUB_URL]: "http://127.0.0.1:43210",
+        [ENV_HUB_TOKEN]: "tok-abc",
+        [ENV_WORKER_AGENT]: "backend",
+        [ENV_WORKER_SESSION_ID]: "sess-99",
+      },
+      connectWorkerFn: async () =>
+        ({
+          getPendingNudges: async () => ({ items: [], unreadTotal: 0 }),
+          ackNotified: async () => {},
+          close: () => {},
+        }) as never,
+    });
+    await workerCtrl.onSessionStart(rpcCtx);
+    controllers.push({ ctrl: workerCtrl, ctx: rpcCtx });
+
+    expect(workerCtrl.stateSnapshot.mcpRegistered).toBe(true);
+    expect(registeredMcp).toHaveLength(0);
+    const registerEmission = emitted.find((e) => e.channel === MCP_RUNTIME_REGISTER_EVENT);
+    expect(registerEmission?.data.definition).toEqual({
+      url: "http://127.0.0.1:43210/mcp",
+      headers: {
+        Authorization: "Bearer tok-abc",
+        "X-Team-Session-Id": "sess-99",
+      },
+      description: "Unified team catalog and async peer messaging.",
+    });
+    const warmups = emitted.filter((e) => e.channel === MCP_RUNTIME_TOOL_CALL_EVENT);
+    expect(warmups).toHaveLength(1);
+    expect(warmups[0]?.data).toMatchObject({ version: 1, server: "team", tool: "list_agents", args: {} });
+
+    await workerCtrl.onSessionShutdown(rpcCtx);
+    controllers.pop();
+    expect(adapterDisposed).toBe(1);
+    expect(unregisteredMcp).toHaveLength(0);
+    expect(workerCtrl.stateSnapshot.mcpRegistered).toBe(false);
   });
 
   test("Hub Mode runs safely in non-interactive headless print mode (hasUI: false) without touching TUI widgets", async () => {
